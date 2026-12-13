@@ -9,7 +9,7 @@ Features:
 - Walk-in customer support (NULL customer_id)
 """
 
-from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify
+from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, current_app
 from flask_login import login_required, current_user
 from datetime import date
 from ..services import workshop_history as wh
@@ -250,12 +250,12 @@ def add_json():
         }
     """
     tid = current_user.tenant_id
-    data = request.get_json() or {}
-
-    name = data.get("name", "").strip()
-    phone = data.get("phone", "").strip()
-    email = data.get("email", "").strip()
-    vehicle_registration = data.get("vehicle_registration", "").strip()
+    data = request.get_json(silent=True)
+    fields = ("name", "phone", "email", "vehicle_registration")
+    if not isinstance(data, dict) or any(data.get(field) is not None and not isinstance(data[field], str)
+                                         for field in fields):
+        return jsonify(success=False, error="Enter valid customer details and try again."), 400
+    name, phone, email, vehicle_registration = ((data.get(field) or "").strip() for field in fields)
 
     # Validate required field
     if not name:
@@ -271,24 +271,17 @@ def add_json():
             "error": "Invalid email format"
         }), 400
 
-    conn = get_conn(tid)
     try:
-        refuse_duplicate_phone(conn, phone)
-    except CustomerError as exc:
-        return jsonify({"success": False, "error": str(exc), "existing_customer": exc.existing}), 409
-    finally:
-        conn.close()
-
-    try:
-        customer_id = add_customer(
-            tid,
-            name=name,
-            phone=phone if phone else None,
-            email=email if email else None,
-            vehicle_registration=vehicle_registration if vehicle_registration else None
-        )
-
-        customer = get_customer(tid, customer_id)
+        conn = get_conn(tid)
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                refuse_duplicate_phone(conn, phone)
+                customer_id = add_customer(tid, name=name, phone=phone or None, email=email or None,
+                                           vehicle_registration=vehicle_registration or None, conn=conn)
+                customer = conn.execute("SELECT * FROM customers WHERE id=?", (customer_id,)).fetchone()
+        finally:
+            conn.close()
 
         return jsonify({
             "success": True,
@@ -300,8 +293,8 @@ def add_json():
                 "vehicle_registration": customer["vehicle_registration"]
             }
         }), 201
-    except Exception as e:
-        return jsonify({
-            "success": False,
-            "error": str(e)
-        }), 500
+    except CustomerError as exc:
+        return jsonify(success=False, error=str(exc), existing_customer=exc.existing), 409
+    except Exception:
+        current_app.logger.exception("POS customer creation failed")
+        return jsonify(success=False, error="Could not save the customer. Retry with the same phone number."), 500

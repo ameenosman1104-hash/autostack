@@ -1100,11 +1100,15 @@
                 return;
             }
 
+            const saveButton = e.currentTarget;
+            if (saveButton.disabled) return;
+            saveButton.disabled = true;
             try {
                 const res = await fetch('/customers/add-json', {
                     method: 'POST',
                     headers: {
-                        'Content-Type': 'application/json'
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json'
                     },
                     body: JSON.stringify({
                         name,
@@ -1114,9 +1118,19 @@
                     })
                 });
 
+                if (res.redirected || res.status === 401) {
+                    alert('Your session may have expired. Sign in in another tab before retrying.');
+                    return;
+                }
+                if (!res.headers.get('Content-Type')?.includes('application/json')) {
+                    alert(res.status === 400 || res.status === 403
+                        ? 'The customer request was rejected. Check your session and permissions before retrying.'
+                        : 'Could not confirm the save. Retry with the same phone number.');
+                    return;
+                }
                 const data = await res.json();
 
-                if (data.success) {
+                if (res.ok && data.success && data.customer) {
                     selectCustomer(data.customer.id, data.customer.name, data.customer.phone, data.customer.vehicle_registration);
                     document.getElementById('newCustomerModal').style.display = 'none';
                     document.getElementById('newCustomerName').value = '';
@@ -1132,10 +1146,12 @@
                         document.getElementById('newCustomerModal').style.display = 'none';
                     }
                 } else {
-                    alert(`Error: ${data.error}`);
+                    alert(data.error || "Could not save the customer. Try again.");
                 }
             } catch (err) {
-                alert(`Error creating customer: ${err.message}`);
+                alert("Could not confirm the save. Retry with the same phone number.");
+            } finally {
+                saveButton.disabled = false;
             }
         });
     </script>

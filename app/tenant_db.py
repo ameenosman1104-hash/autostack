@@ -1193,22 +1193,27 @@ def mark_debtor_removed_from_source(tid, debtor_id, external_key, sync_source="a
 
 # ── POS: Customers ────────────────────────────────────────────────────────────
 
-def add_customer(tid, name, phone="", email="", vehicle_registration="", notes="", customer_type="regular"):
+def add_customer(tid, name, phone="", email="", vehicle_registration="", notes="", customer_type="regular", *, conn=None):
     """Add a new customer."""
-    conn = get_conn(tid)
+    owns_connection = conn is None
+    if owns_connection:
+        conn = get_conn(tid)
     try:
         cur = conn.execute(
             """INSERT INTO customers (name, phone, email, vehicle_registration, notes, customer_type)
                VALUES (?, ?, ?, ?, ?, ?)""",
             (name, phone, email, vehicle_registration, notes, customer_type)
         )
-        conn.commit()
+        if owns_connection:
+            conn.commit()
         return cur.lastrowid
     except Exception:
-        conn.rollback()
+        if owns_connection:
+            conn.rollback()
         raise
     finally:
-        conn.close()
+        if owns_connection:
+            conn.close()
 
 
 def get_customer(tid, customer_id):
