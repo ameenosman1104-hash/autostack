@@ -27,7 +27,8 @@ class ReviewLine(BaseModel):
     unit_cost: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=4)
     line_total: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=2)
     vat: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=2)
-    match_type: Literal["unresolved", "existing", "new"] = "unresolved"
+    # "service" is a non-stock line (delivery, labour, fees): it counts in the invoice totals but never in stock.
+    match_type: Literal["unresolved", "existing", "new", "service"] = "unresolved"
     matched_product_id: StrictInt | None = Field(default=None, gt=0)
 
     @field_validator("quantity", "unit_cost", "line_total", "vat", mode="before")
@@ -56,10 +57,14 @@ class ReviewDraft(BaseModel):
     subtotal: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=2)
     vat: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=2)
     invoice_total: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=2)
+    # Invoice-level discount, excluding VAT, and the VAT it removes. Drafts saved before discounts existed have
+    # neither; they then reconcile exactly as before (no discount), so missing values are never guessed.
+    discount: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=2)
+    discount_vat: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=2)
     line_totals_include_vat: StrictBool | None = None
     items: list[ReviewLine] = Field(max_length=200)
 
-    @field_validator("subtotal", "vat", "invoice_total", mode="before")
+    @field_validator("subtotal", "vat", "invoice_total", "discount", "discount_vat", mode="before")
     @classmethod
     def numeric_input(cls, value):
         return ReviewLine.numeric_input(value)
@@ -168,7 +173,9 @@ def _context(conn, invoice, draft):
     previews, estimate, complete = [], Decimal(0), True
     for index, item in enumerate(draft["items"]):
         qty, unit = item.get("quantity"), item.get("unit_cost")
-        if qty is None or unit is None:
+        if item.get("match_type") == "service":
+            cost = None  # non-stock lines are not part of the stock purchase cost
+        elif qty is None or unit is None:
             complete = False
             cost = None
         else:
@@ -183,7 +190,7 @@ def _context(conn, invoice, draft):
                               brand=item.get("brand"), pattern_model=item.get("pattern_model")) if any(
                                   item.get(k) for k in ("product_code", "tyre_size", "brand", "pattern_model")) else []
         if item.get("match_type") == "unresolved":
-            notices.append(f"Line {index + 1}: choose an existing product or propose a new product.")
+            notices.append(f"Line {index + 1}: choose an existing product, propose a new product or mark it as non-stock.")
         elif item.get("match_type") == "existing" and selected is None:
             notices.append(f"Line {index + 1}: selected product is no longer available.")
         elif item.get("match_type") == "new":

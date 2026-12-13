@@ -38,6 +38,10 @@
     return issues;
   }
 
+  const resolved = (item, index) => item.match_type === 'new' || item.match_type === 'service' ||
+    (item.match_type === 'existing' && !!(state.previews[index] || {}).selected_product);
+  const decimalOrZero = value => amount(value) || 0;
+
   function projected() {
     const grouped = new Map();
     state.draft.items.forEach(item => {
@@ -72,6 +76,9 @@
     } else if (item.match_type === 'existing') {
       badge.classList.add('is-unmatched'); badge.textContent = 'Product unavailable'; badge.title = '';
       stock.textContent = 'Choose another product';
+    } else if (item.match_type === 'service') {
+      badge.classList.add('is-service'); badge.textContent = 'Non-stock'; badge.title = 'Counted in the totals, never added to stock';
+      stock.textContent = 'No stock change';
     } else if (item.match_type === 'new') {
       badge.classList.add('is-new'); badge.textContent = 'New: ' + (item.product_code || 'needs a code'); badge.title = '';
       stock.textContent = `New product · stock 0 → ${qty === null ? '?' : qty} · approve at confirmation`;
@@ -82,24 +89,23 @@
       stock.textContent = count ? `${count} suggestion${count === 1 ? '' : 's'} · not selected` : 'No suggestions · search or add new';
     }
     detail.querySelector('.ir-new-note').hidden = item.match_type !== 'new';
+    detail.querySelector('.ir-service-note').hidden = item.match_type !== 'service';
     detail.querySelector('.line-source-warnings').textContent = (meta.source_warnings || []).join(' ');
   }
 
   function renderStatus() {
-    const counts = {existing: 0, new: 0, unresolved: 0};
-    state.draft.items.forEach((item, index) => {
-      const ok = item.match_type === 'existing' ? !!(state.previews[index] || {}).selected_product : item.match_type === 'new';
-      counts[ok ? item.match_type : 'unresolved'] += 1;
-    });
+    const counts = {existing: 0, new: 0, service: 0, unresolved: 0};
+    state.draft.items.forEach((item, index) => {counts[resolved(item, index) ? item.match_type : 'unresolved'] += 1;});
     const bar = $('line-status'); bar.replaceChildren();
     const chip = (cls, text) => bar.append(node('span', 'ir-chip ' + cls, text));
     chip('is-matched', `${counts.existing} matched`);
     if (counts.new) chip('is-new', `${counts.new} new product${counts.new === 1 ? '' : 's'}`);
+    if (counts.service) chip('is-service', `${counts.service} non-stock`);
     if (counts.unresolved) {
       const next = node('button', 'ir-chip is-unmatched', `${counts.unresolved} need${counts.unresolved === 1 ? 's' : ''} a match · go to next`);
       next.type = 'button'; next.id = 'next-unmatched';
       next.addEventListener('click', () => {
-        const index = state.draft.items.findIndex((item, i) => !(item.match_type === 'new' || (item.match_type === 'existing' && (state.previews[i] || {}).selected_product)));
+        const index = state.draft.items.findIndex((item, i) => !resolved(item, i));
         if (index >= 0) openDetail(index, true);
       });
       bar.append(next);
@@ -112,23 +118,39 @@
     const add = (ok, text) => {const li = node('li', ok === null ? 'is-missing' : ok ? 'is-ok' : 'is-bad'); li.append(node('i', 'bi ' + (ok === null ? 'bi-dash-circle' : ok ? 'bi-check-circle' : 'bi-exclamation-triangle'))); li.append(document.createTextNode(' ' + text)); list.append(li);};
     const nets = state.draft.items.map(netOf), vats = state.draft.items.map(item => amount(item.vat));
     const subtotal = amount(state.draft.subtotal), vat = amount(state.draft.vat), total = amount(state.draft.invoice_total);
+    const discount = amount(state.draft.discount), discountVat = amount(state.draft.discount_vat);
+    const less = (value, label) => value ? ` less ${label} ${fmt(value)}` : '';
     if (state.draft.line_totals_include_vat === null || state.draft.line_totals_include_vat === undefined) add(null, 'Choose whether line totals include VAT.');
+    if (discount === null && discountVat !== null) add(false, 'Enter the discount excluding VAT, or clear the VAT on discount.');
+    if (discount !== null && discount > 0 && discountVat === null) add(false, 'Enter the VAT on the discount (0 if it has none).');
     if (nets.some(v => v === null) || subtotal === null) add(null, 'Lines and subtotal: some values are missing.');
-    else {const sum = nets.reduce((a, b) => a + b, 0); add(near(sum, subtotal), near(sum, subtotal) ? `Lines add up to the subtotal (${fmt(sum)}).` : `Lines add up to ${fmt(sum)}, but the subtotal is ${fmt(subtotal)}.`);}
+    else {
+      const sum = nets.reduce((a, b) => a + b, 0), after = sum - (discount || 0);
+      add(near(after, subtotal), near(after, subtotal) ? `Lines${less(discount, 'discount')} equal the subtotal (${fmt(subtotal)}).`
+        : `Lines add up to ${fmt(sum)}${less(discount, 'discount')} = ${fmt(after)}, but the subtotal is ${fmt(subtotal)}.`);
+    }
     if (vats.some(v => v === null) || vat === null) add(null, 'Line VAT and invoice VAT: some values are missing.');
-    else {const sum = vats.reduce((a, b) => a + b, 0); add(near(sum, vat), near(sum, vat) ? `Line VAT adds up to the invoice VAT (${fmt(sum)}).` : `Line VAT adds up to ${fmt(sum)}, but the invoice VAT is ${fmt(vat)}.`);}
+    else {
+      const sum = vats.reduce((a, b) => a + b, 0), after = sum - (discountVat || 0);
+      add(near(after, vat), near(after, vat) ? `Line VAT${less(discountVat, 'VAT on discount')} equals the invoice VAT (${fmt(vat)}).`
+        : `Line VAT adds up to ${fmt(sum)}${less(discountVat, 'VAT on discount')} = ${fmt(after)}, but the invoice VAT is ${fmt(vat)}.`);
+    }
     if (subtotal === null || vat === null || total === null) add(null, 'Subtotal, VAT and total: some values are missing.');
     else add(near(subtotal + vat, total), near(subtotal + vat, total) ? `Subtotal plus VAT equals the invoice total (${fmt(total)}).` : `Subtotal plus VAT is ${fmt(subtotal + vat)}, but the invoice total is ${fmt(total)}.`);
   }
 
   function renderEstimate() {
-    let estimate = 0, complete = true;
+    let estimate = 0, complete = true, netAll = 0;
     state.draft.items.forEach(item => {
+      const net = netOf(item); if (net !== null) netAll += net;
+      if (item.match_type === 'service') return;  // non-stock lines never become stock cost
       const qty = amount(item.quantity), cost = amount(item.unit_cost);
       if (qty === null || cost === null) complete = false; else estimate += qty * cost;
     });
+    const discount = decimalOrZero(state.draft.discount);
+    if (discount && netAll > 0) estimate *= (netAll - discount) / netAll;
     $('purchase-estimate').textContent = 'Stock cost ' + (state.currency ? state.currency + ' ' : '') + fmt(estimate);
-    $('estimate-note').textContent = complete ? 'Preview only' : 'Partial: some costs missing';
+    $('estimate-note').textContent = (complete ? 'Preview only' : 'Partial: some costs missing') + (discount ? ' · after discount' : '');
   }
 
   function renderWarnings() {
@@ -227,6 +249,10 @@
       item.match_type = 'unresolved'; item.matched_product_id = null; state.previews[index].selected_product = null;
       changed(); render(); searchInput.focus();
     });
+    detail.querySelector('.mark-service').addEventListener('click', () => {
+      item.match_type = 'service'; item.matched_product_id = null; state.previews[index].selected_product = null;
+      changed(); render(); closeDetail(index); row.querySelector('.match-toggle').focus();
+    });
     detail.querySelector('.propose-product').addEventListener('click', () => {
       item.match_type = 'new'; item.matched_product_id = null; state.previews[index].selected_product = null;
       changed(); render();
@@ -235,7 +261,7 @@
     });
   });
 
-  ['supplier_name', 'invoice_number', 'invoice_date', 'subtotal', 'vat', 'invoice_total'].forEach(key => $(key).addEventListener('input', event => {state.draft[key] = event.target.value || null; changed(); render();}));
+  ['supplier_name', 'invoice_number', 'invoice_date', 'discount', 'discount_vat', 'subtotal', 'vat', 'invoice_total'].forEach(key => $(key).addEventListener('input', event => {state.draft[key] = event.target.value || null; changed(); render();}));
   $('line_totals_include_vat').addEventListener('change', event => {state.draft.line_totals_include_vat = event.target.value === '' ? null : event.target.value === 'true'; changed(); render();});
 
   // Original invoice: collapsed by default, loaded only when first opened, and remembered on this device.

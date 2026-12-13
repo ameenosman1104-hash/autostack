@@ -69,6 +69,7 @@ button.ir-chip {cursor:pointer}
 .ir-match-actions {display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.45rem}
 .ir-match-actions .btn {width:auto!important}
 .ir-new-note {color:var(--ir-new);margin:.4rem 0 0}
+.ir-service-note {color:var(--ir-svc);margin:.4rem 0 0}
 .ir-foot {display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,22rem);gap:1rem;margin-top:.7rem;align-items:start}
 .ir-checks {font-size:.82rem;background:var(--bg-secondary);border:1px solid var(--ir-line);border-radius:10px;padding:.45rem .7rem}
 .ir-checks > summary {cursor:pointer;color:var(--text-secondary)}

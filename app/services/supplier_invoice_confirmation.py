@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from flask import current_app
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
@@ -46,6 +46,14 @@ def _prepare(conn, invoice_id):
     if draft.version != row["version"]:
         raise ReviewError("Draft version is inconsistent", 409)
     tolerance = Decimal("0.02")
+    # Invoice-level discount (excluding VAT) and the VAT it removes. Both blank means no discount, which is how
+    # every draft saved before discounts existed reconciles; one without the other is never guessed.
+    if draft.discount is None and draft.discount_vat is not None:
+        raise ReviewError("Enter the discount amount excluding VAT, or clear the VAT on discount")
+    if draft.discount is not None and draft.discount > 0 and draft.discount_vat is None:
+        raise ReviewError("Enter the VAT on the discount (0 if the discount has no VAT)")
+    discount = draft.discount or Decimal(0)
+    discount_vat = draft.discount_vat or Decimal(0)
     if abs(draft.subtotal + draft.vat - draft.invoice_total) > tolerance:
         raise ReviewError("Subtotal plus VAT must equal the invoice total")
     lines, identities, new_codes = [], [], set()
@@ -78,16 +86,38 @@ def _prepare(conn, invoice_id):
             new_codes.add(key)
             current = Decimal(0)
             identities.append({"new_code": key})
+        elif item.match_type == "service" and item.matched_product_id is None:
+            identities.append({"service": index})
+            lines.append({"index": index, "code": item.product_code or "", "name": item.product_description,
+                          "product_id": None, "new": False, "service": True,
+                          "quantity": str(item.quantity), "unit_cost": str(item.unit_cost),
+                          "line_total": str(item.line_total), "vat": str(item.vat), "net": str(net),
+                          "current_stock": None, "projected_stock": None})
+            continue
         else:
-            raise ReviewError(f"Line {index+1}: explicitly select a product or approve a new product proposal")
+            raise ReviewError(f"Line {index+1}: explicitly select a product, approve a new product proposal or mark it as non-stock")
         lines.append({"index": index, "code": product["code"] if product else item.product_code,
                       "name": product["name"] if product else item.product_description,
-                      "product_id": product["id"] if product else None, "new": product is None,
+                      "product_id": product["id"] if product else None, "new": product is None, "service": False, "net": str(net),
                       "quantity": str(item.quantity), "unit_cost": str(item.unit_cost),
                       "line_total": str(item.line_total), "vat": str(item.vat),
                       "current_stock": str(current), "projected_stock": str(current + item.quantity)})
-    if abs(net_sum-draft.subtotal)>tolerance or abs(vat_sum-draft.vat)>tolerance:
-        raise ReviewError("Line totals and VAT must reconcile with invoice subtotal and VAT")
+    if discount > net_sum:
+        raise ReviewError("The discount is larger than the invoice lines")
+    if discount_vat > vat_sum:
+        raise ReviewError("The VAT on the discount is larger than the line VAT")
+    if abs(net_sum-discount-draft.subtotal)>tolerance or abs(vat_sum-discount_vat-draft.vat)>tolerance:
+        raise ReviewError("Line totals less any discount, and line VAT less any VAT on the discount, must "
+                          "reconcile with the invoice subtotal and VAT")
+    if not any(not line["service"] for line in lines):
+        raise ReviewError("This invoice has no stock lines. Nothing would be added to stock.")
+    # The discount lowers what each line actually cost, in proportion to its value excluding VAT.
+    factor = (net_sum - discount) / net_sum if discount and net_sum else Decimal(1)
+    for line in lines:
+        if discount:
+            line["effective_unit_cost"] = str((Decimal(line["unit_cost"]) * factor).quantize(Decimal("0.0001"), ROUND_HALF_UP))
+        else:
+            line["effective_unit_cost"] = line["unit_cost"]
     grouped = {}
     for line in lines:
         if line["product_id"] is not None:
@@ -104,7 +134,11 @@ def _prepare(conn, invoice_id):
     for other in conn.execute("SELECT supplier_name,invoice_number FROM supplier_invoices WHERE status='processed' AND id!=?", (invoice_id,)):
         if normalized(other["supplier_name"])+":"+normalized(other["invoice_number"]) == identity:
             raise ReviewError("This supplier invoice has already been processed", 409)
-    fingerprint = _digest({"draft": draft.model_dump(mode="json"), "products": identities})
+    dumped = draft.model_dump(mode="json")
+    if draft.discount is None and draft.discount_vat is None:
+        # Keep fingerprints of drafts without a discount identical to those computed before discounts existed.
+        dumped.pop("discount"); dumped.pop("discount_vat")
+    fingerprint = _digest({"draft": dumped, "products": identities})
     return draft, lines, identity, fingerprint
 
 
@@ -155,6 +189,7 @@ def confirm_invoice(tenant_id, invoice_id, payload, actor):
         receipt = {"success": True, "invoice_id": invoice_id, "invoice_number": draft.invoice_number,
                    "supplier_name": draft.supplier_name, "invoice_date": draft.invoice_date,
                    "subtotal": str(draft.subtotal), "vat": str(draft.vat), "invoice_total": str(draft.invoice_total),
+                   "discount": str(draft.discount or 0), "discount_vat": str(draft.discount_vat or 0),
                    "line_totals_include_vat": draft.line_totals_include_vat, "review_version": draft.version,
                    "new_product_lines": new_indices, "products_updated": 0, "lines": [], "actor": actor}
         # Unique invoice PK and normalized supplier identity reserve processing within this transaction.
@@ -163,6 +198,10 @@ def confirm_invoice(tenant_id, invoice_id, payload, actor):
             (invoice_id,identity,draft.version,fingerprint,"{}",actor))
         updated_ids = set()
         for item, line in zip(draft.items, lines):
+            if line["service"]:
+                # Non-stock line: recorded on the receipt only. No product, stock, cost or movement changes.
+                receipt["lines"].append(line)
+                continue
             pid = line["product_id"]
             if line["new"]:
                 pid = conn.execute("""INSERT INTO products
@@ -177,7 +216,7 @@ def confirm_invoice(tenant_id, invoice_id, payload, actor):
             if not after.is_finite() or after > Decimal("1000000000"):
                 raise ReviewError("Projected stock exceeds the supported range")
             conn.execute("""UPDATE products SET current_stock=?,previous_cost_price=last_cost_price,
-                last_cost_price=?,updated_at=datetime('now') WHERE id=?""", (float(after),float(item.unit_cost),pid))
+                last_cost_price=?,updated_at=datetime('now') WHERE id=?""", (float(after),float(Decimal(line["effective_unit_cost"])),pid))
             history_id = conn.execute("""INSERT INTO stock_history
                 (product_id,product_code,product_name,change_type,qty_before,qty_after,change_by,notes)
                 VALUES (?,?,?,'supplier_invoice',?,?,?,?)""",

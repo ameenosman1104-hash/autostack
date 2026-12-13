@@ -97,7 +97,7 @@ def test_compact_review_desktop_flow(live):
         expect(page.locator("#line-status")).to_contain_text("5 need a match")
         assert "ir-uncertain" in rows.nth(1).get_attribute("class")
         expect(rows.nth(1).locator(".ir-sub")).to_contain_text("Check AI reading")
-        expect(page.locator("#reconciliation")).to_contain_text("Lines add up to the subtotal (17,321.00)")
+        expect(page.locator("#reconciliation")).to_contain_text("Lines equal the subtotal (17,321.00)")
         expect(page.locator("#reconciliation")).to_contain_text("Subtotal plus VAT equals the invoice total (19,919.15)")
         _shot(page, "1-desktop-initial.png", full_page=True)
 
@@ -154,7 +154,8 @@ def test_compact_review_desktop_flow(live):
         page.click("#toggle-original")
 
         # The action bar never covers the last row or the totals.
-        page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+        page.evaluate("""() => { window.scrollTo(0, document.body.scrollHeight);
+            document.querySelectorAll('*').forEach(el => { if (el.scrollHeight > el.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(el).overflowY)) el.scrollTop = el.scrollHeight; }); }""")
         bar = page.locator(".ir-savebar").bounding_box()
         totals = page.locator("#totals").bounding_box()
         assert totals["y"] + totals["height"] <= bar["y"] + 1

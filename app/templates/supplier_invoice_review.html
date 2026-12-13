@@ -50,6 +50,8 @@
               <details><summary class="small text-muted">Original AI extraction flags</summary><ul class="small mt-1 mb-0">{% for flag in state.source_flags %}<li>{{ flag }}</li>{% else %}<li>No original flags.</li>{% endfor %}</ul></details>
             </details>
             <div class="ir-totals" id="totals">
+              <label class="ir-total-row">Discount <span class="ir-hint">excl. VAT</span><input class="form-control form-control-sm" id="discount" name="discount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="None" value="{{ state.draft.discount if state.draft.discount is not none else '' }}"></label>
+              <label class="ir-total-row">VAT on discount<input class="form-control form-control-sm" id="discount_vat" name="discount_vat" type="number" min="0" step="0.01" inputmode="decimal" placeholder="None" value="{{ state.draft.discount_vat if state.draft.discount_vat is not none else '' }}"></label>
               <label class="ir-total-row">Subtotal <span class="ir-hint">excl. VAT</span><input class="form-control form-control-sm" id="subtotal" name="subtotal" type="number" min="0" step="0.01" inputmode="decimal" value="{{ state.draft.subtotal if state.draft.subtotal is not none else '' }}"></label>
               <label class="ir-total-row">Invoice VAT<input class="form-control form-control-sm" id="vat" name="vat" type="number" min="0" step="0.01" inputmode="decimal" value="{{ state.draft.vat if state.draft.vat is not none else '' }}"></label>
               <label class="ir-total-row ir-grand">Invoice total<input class="form-control form-control-sm" id="invoice_total" name="invoice_total" type="number" min="0" step="0.01" inputmode="decimal" value="{{ state.draft.invoice_total if state.draft.invoice_total is not none else '' }}"></label>
@@ -100,8 +102,10 @@
           <ul class="match-results"></ul>
           <div class="ir-match-actions">
             <button type="button" class="btn btn-sm btn-outline-primary propose-product"><i class="bi bi-plus-lg"></i> New product</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary mark-service" title="Delivery, labour, fees: counted in the totals, never added to stock">Non-stock item</button>
             <button type="button" class="btn btn-sm btn-outline-secondary clear-match">Clear match</button>
           </div>
+          <p class="ir-service-note small" hidden>Non-stock item: included in the invoice totals but never added to stock or cost prices.</p>
           <p class="ir-new-note small" hidden>Creates a new product from the supplier code and description. You approve it on the final confirmation; it has no selling price until you set one.</p>
         </div>
       </div>
