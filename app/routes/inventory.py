@@ -212,6 +212,7 @@ def _do_sync(tid):
     guessed = _guess_mapping(headers)
     # Use saved mapping but fill in any empty fields from auto-guess
     mapping = {k: (saved.get(k, "") or guessed.get(k, "")) for k in guessed}
+    mapping.pop("selling_price", None)  # sync has never set prices; the column stays in extra_data as before
 
     # Build lookup of existing (non-deleted) products by code and name
     all_products = get_all_products(tid)
@@ -264,6 +265,9 @@ def _do_sync(tid):
             "reorder_level":   _fval(mapping.get("reorder_level",""), row),
             "last_cost_price": _fval(mapping.get("last_cost_price",""), row),
             "supplier":        _val(mapping.get("supplier",""), row) or None,
+            "brand":           _val(mapping.get("brand",""), row) or None,
+            "tyre_size":       _val(mapping.get("tyre_size",""), row) or None,
+            "pattern":         _val(mapping.get("pattern",""), row) or None,
             "extra_data":      extra_json,
         }.items() if v is not None}
 
@@ -298,7 +302,8 @@ def _do_sync(tid):
             extra_changed = update_fields.get("extra_data", "{}") != existing.get("extra_data", "{}")
             other_changed = any(
                 str(update_fields.get(f, "")) != str(existing.get(f, ""))
-                for f in ("category", "unit", "supplier", "reorder_level", "last_cost_price")
+                for f in ("category", "unit", "supplier", "reorder_level", "last_cost_price",
+                          "brand", "tyre_size", "pattern")
                 if f in update_fields
             )
             if stock_changed or name_changed or extra_changed or other_changed:
@@ -320,7 +325,9 @@ def _do_sync(tid):
                                 reorder_level=kwargs.get("reorder_level",0),
                                 last_cost_price=kwargs.get("last_cost_price",0),
                                 supplier=kwargs.get("supplier",""),
-                                extra_data=extra_json)
+                                extra_data=extra_json,
+                                brand=kwargs.get("brand",""), tyre_size=kwargs.get("tyre_size",""),
+                                pattern=kwargs.get("pattern",""))
                     ok = True
                     break
                 except Exception:
@@ -479,6 +486,9 @@ def sync_from_file():
                 "reorder_level": _fval(mapping.get("reorder_level", ""), row),
                 "last_cost_price": _fval(mapping.get("last_cost_price", ""), row),
                 "supplier": _val(mapping.get("supplier", ""), row) or None,
+                "brand": _val(mapping.get("brand", ""), row) or None,
+                "tyre_size": _val(mapping.get("tyre_size", ""), row) or None,
+                "pattern": _val(mapping.get("pattern", ""), row) or None,
             }.items() if v is not None}
 
             existing = by_code.get(code.lower()) or by_name.get(name.lower())
@@ -609,16 +619,28 @@ _FIELD_GUESSES = {
     "current_stock":   ["stock qty", "stock quantity", "quantity on hand", "current stock", "on hand", "stock level", "stock", "qty", "quantity", "inventory"],
     "reorder_level":   ["reorder level", "min level", "minimum stock", "reorder point", "min", "minimum", "reorder"],
     "last_cost_price": ["cost price", "unit cost", "buying price", "purchase price", "cost", "price"],
-    "supplier":        ["supplier name", "vendor name", "supplier", "vendor", "brand", "manufacturer"],
+    "supplier":        ["supplier name", "vendor name", "supplier", "vendor"],
+    "brand":           ["brand", "manufacturer", "make"],
+    "tyre_size":       ["tyre size", "tire size", "size"],
+    "pattern":         ["tread pattern", "pattern", "tread", "model"],
+    "selling_price":   ["selling price", "sell price", "retail price", "price incl", "selling", "retail"],
 }
 
+# Specific fields claim their column first, so a generic guess ("price", "stock") never takes a column that
+# plainly belongs to another field ("Selling Price", "Stock Code").
+_GUESS_ORDER = ("name", "code", "brand", "tyre_size", "pattern", "selling_price", "last_cost_price",
+                "category", "unit", "current_stock", "reorder_level", "supplier")
+
+
 def _guess_mapping(headers):
-    result = {}
-    for field, guesses in _FIELD_GUESSES.items():
+    result, claimed = {}, set()
+    for field in _GUESS_ORDER:
         matched = ""
         for h in headers:
             h_lc = h.lower().strip()
-            for g in guesses:
+            if h in claimed or not h_lc:
+                continue
+            for g in _FIELD_GUESSES[field]:
                 # exact match, or guess is contained in header, or header is contained in guess
                 if g == h_lc or g in h_lc or h_lc in g:
                     matched = h
@@ -626,7 +648,9 @@ def _guess_mapping(headers):
             if matched:
                 break
         result[field] = matched
-    return result
+        if matched:
+            claimed.add(matched)
+    return {field: result[field] for field in _FIELD_GUESSES}
 
 
 def _assert_csv_text(text, url=""):
@@ -897,6 +921,9 @@ def import_csv():
                 "last_cost_price": request.form.get("map_cost", ""),
                 "supplier":        request.form.get("map_supplier", ""),
                 "selling_price":   request.form.get("map_selling_price", ""),
+                "brand":           request.form.get("map_brand", ""),
+                "tyre_size":       request.form.get("map_tyre_size", ""),
+                "pattern":         request.form.get("map_pattern", ""),
             }
 
             if not mapping["name"]:
@@ -913,6 +940,7 @@ def import_csv():
                 except: return "0.00"
 
             reader = csv.DictReader(io.StringIO(text))
+            mapped_cols = {column for column in mapping.values() if column}
             mapped_rows = []
             for row in reader:
                 name = _val(mapping["name"], row)
@@ -928,6 +956,12 @@ def import_csv():
                     "last_cost_price": _fval(mapping["last_cost_price"], row),
                     "supplier":        _val(mapping["supplier"], row),
                     "selling_price":   _fval(mapping["selling_price"], row) if mapping["selling_price"] else "",
+                    "brand":           _val(mapping["brand"], row),
+                    "tyre_size":       _val(mapping["tyre_size"], row),
+                    "pattern":         _val(mapping["pattern"], row),
+                    # Columns not mapped to a field are kept with the product (searchable), not dropped.
+                    "extra":           {col: (value or "").strip() for col, value in row.items()
+                                        if col and col not in mapped_cols and (value or "").strip()},
                 })
 
             opts = {
@@ -957,6 +991,9 @@ def import_csv():
             costs   = request.form.getlist("last_cost_price")
             supps   = request.form.getlist("supplier")
             selling_prices = request.form.getlist("selling_price")
+            brands  = request.form.getlist("brand")
+            sizes   = request.form.getlist("tyre_size")
+            patterns = request.form.getlist("pattern")
             dels    = set(request.form.getlist("delete_row"))
 
             def sf(v):
@@ -997,6 +1034,12 @@ def import_csv():
                 )
                 if selling_price is not None and selling_price >= 0:
                     kwargs["selling_price"] = selling_price
+                # Tyre details: only set when the sheet supplied them, so an overwrite never blanks them.
+                for field, edited in (("brand", brands), ("tyre_size", sizes), ("pattern", patterns)):
+                    value = str(edited[i] if i < len(edited) else row.get(field, "") or "").strip()
+                    if value:
+                        kwargs[field] = value[:200]
+                extra = row.get("extra") if isinstance(row.get("extra"), dict) else {}
                 # Find existing product by code first, then by name
                 existing = by_code_lookup.get(code.lower()) or by_name_lookup.get(name.lower())
                 try:
@@ -1004,12 +1047,20 @@ def import_csv():
                         if existing:
                             # Only update operational fields — never change code or name
                             update_fields = {k: v for k, v in kwargs.items() if k not in ("code", "name")}
+                            if extra:
+                                try:
+                                    merged = json.loads(existing.get("extra_data") or "{}")
+                                except (TypeError, ValueError):
+                                    merged = {}
+                                if not isinstance(merged, dict):
+                                    merged = {}
+                                update_fields["extra_data"] = json.dumps({**merged, **extra})
                             update_product(tid, existing["id"], **update_fields)
                         else:
                             # New product — try with suffix if code already taken
                             for suffix in [""] + [f"_{j}" for j in range(1, 100)]:
                                 try:
-                                    add_product(tid, **{**kwargs, "code": code + suffix})
+                                    add_product(tid, extra_data=json.dumps(extra), **{**kwargs, "code": code + suffix})
                                     break
                                 except Exception:
                                     continue
@@ -1017,7 +1068,7 @@ def import_csv():
                     elif dup_handling == "add":
                         for suffix in [""] + [f"_{j}" for j in range(1, 100)]:
                             try:
-                                add_product(tid, **{**kwargs, "code": code + suffix})
+                                add_product(tid, extra_data=json.dumps(extra), **{**kwargs, "code": code + suffix})
                                 imported += 1
                                 break
                             except Exception:
@@ -1030,7 +1081,7 @@ def import_csv():
                         else:
                             for suffix in [""] + [f"_{j}" for j in range(1, 100)]:
                                 try:
-                                    add_product(tid, **{**kwargs, "code": code + suffix})
+                                    add_product(tid, extra_data=json.dumps(extra), **{**kwargs, "code": code + suffix})
                                     imported += 1
                                     break
                                 except Exception:

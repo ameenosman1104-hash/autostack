@@ -258,6 +258,37 @@
             font-weight: 700 !important;
         }
 
+        /* Product search status and card details */
+        .search-status {
+            padding: 10px 14px;
+            border-radius: 6px;
+            font-size: 14px;
+            background: #242424;
+            border: 1px solid #333333;
+            color: #cccccc;
+        }
+        .search-status[data-state="loading"]::before {
+            content: "";
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            margin-right: 8px;
+            vertical-align: -1px;
+            border: 2px solid #00ff64;
+            border-right-color: transparent;
+            border-radius: 50%;
+            animation: pos-spin 0.8s linear infinite;
+        }
+        .search-status[data-state="error"] {
+            color: #ff8a8a;
+            border-color: #ff4d4d;
+        }
+        @keyframes pos-spin { to { transform: rotate(360deg); } }
+        .product-detail { font-size: 12px; color: #bbbbbb !important; margin-top: 3px; }
+        .product-meta { font-size: 11px; color: #888888 !important; margin-top: 2px; word-break: break-word; }
+        .product-card.out-of-stock { opacity: 0.6; }
+        .product-card.out-of-stock .product-stock { color: #ff8a8a !important; }
+
         /* Basket */
         .basket {
             background: #242424 !important;
@@ -537,8 +568,9 @@
     <div class="pos-container">
         <div class="pos-main">
             <div class="search-panel">
-                <input type="text" id="productSearch" placeholder="Search by brand, size, code...">
+                <input type="search" id="productSearch" placeholder="Search by size, brand, pattern, code..." aria-label="Search products" aria-describedby="productSearchStatus" autocomplete="off">
             </div>
+            <div class="search-status" id="productSearchStatus" role="status" aria-live="polite" hidden></div>
             <div class="products-grid" id="productsGrid"></div>
             <div class="search-panel" style="margin-top: 12px;">
                 <input type="text" id="serviceSearch" placeholder="Services: wheel alignment, balancing, fitment...">
@@ -635,27 +667,86 @@
             }).format(value);
         }
 
-        document.getElementById("productSearch").addEventListener("input", async (e) => {
+        // Product search: debounced, and only the newest request may change the grid, so a slow
+        // response for an earlier query never replaces the results for what the cashier typed last.
+        // Product data is placed with textContent only, never as HTML.
+        function searchElement(tag, className, text) {
+            const element = document.createElement(tag);
+            if (className) element.className = className;
+            if (text !== undefined) element.textContent = text;
+            return element;
+        }
+
+        let productSearchSeq = 0;
+        let productSearchTimer = null;
+        let productSearchAbort = null;
+
+        function setProductSearchStatus(state, message) {
+            const status = document.getElementById("productSearchStatus");
+            status.dataset.state = state;
+            status.textContent = message;
+            status.hidden = !message;
+        }
+
+        async function runProductSearch(query, seq) {
+            if (productSearchAbort) productSearchAbort.abort();
+            const controller = new AbortController();
+            productSearchAbort = controller;
+            setProductSearchStatus("loading", "Searching…");
+            try {
+                const res = await fetch(`/pos/products/search?q=${encodeURIComponent(query)}`,
+                    { signal: controller.signal, headers: { "Accept": "application/json" } });
+                if (!res.ok) throw new Error("HTTP " + res.status);
+                const products = await res.json();
+                if (seq !== productSearchSeq) return;
+                if (!Array.isArray(products)) throw new Error("Unexpected response");
+                renderProducts(products);
+                setProductSearchStatus(products.length ? "results" : "empty", products.length
+                    ? products.length + (products.length === 1 ? " product found" : " products found")
+                    : "No products match \u201c" + query + "\u201d. Check the size or spelling, or try fewer words.");
+            } catch (error) {
+                if (seq !== productSearchSeq || error.name === "AbortError") return;
+                document.getElementById("productsGrid").replaceChildren();
+                setProductSearchStatus("error", "Product search failed. Check the connection and try again.");
+            }
+        }
+
+        document.getElementById("productSearch").addEventListener("input", (e) => {
             const query = e.target.value.trim();
+            const seq = ++productSearchSeq;
+            clearTimeout(productSearchTimer);
             if (!query) {
-                document.getElementById("productsGrid").innerHTML = "";
+                if (productSearchAbort) productSearchAbort.abort();
+                document.getElementById("productsGrid").replaceChildren();
+                setProductSearchStatus("idle", "");
                 return;
             }
-
-            const res = await fetch(`/pos/products/search?q=${encodeURIComponent(query)}`);
-            const products = await res.json();
-            renderProducts(products);
+            productSearchTimer = setTimeout(() => runProductSearch(query, seq), 200);
         });
 
         function renderProducts(products) {
             const grid = document.getElementById("productsGrid");
-            grid.innerHTML = products.map(p => `
-                <div class="product-card" onclick="addToBasket(${p.id}, '${p.name}', ${p.selling_price}, ${p.current_stock})">
-                    <div class="product-name">${p.name}</div>
-                    <div class="product-stock">Stock: ${p.current_stock}</div>
-                    <div class="product-price">R${p.selling_price.toFixed(2)}</div>
-                </div>
-            `).join("");
+            grid.replaceChildren(...products.map(product => {
+                const stock = Number(product.current_stock) || 0;
+                const card = searchElement('div', 'product-card' + (stock <= 0 ? ' out-of-stock' : ''));
+                card.dataset.productId = product.id;
+                card.append(searchElement('div', 'product-name', product.name));
+                const detail = [product.brand, product.tyre_size, product.pattern].filter(Boolean).join(' · ');
+                if (detail) card.append(searchElement('div', 'product-detail', detail));
+                const meta = [product.code, product.condition, product.category].filter(Boolean).join(' · ');
+                if (meta) card.append(searchElement('div', 'product-meta', meta));
+                card.append(searchElement('div', 'product-stock', stock <= 0 ? 'Out of stock' : 'Stock: ' + product.current_stock),
+                    searchElement('div', 'product-price',
+                        product.selling_price == null ? 'Price not set' : 'R' + Number(product.selling_price).toFixed(2)));
+                card.addEventListener('click', () => {
+                    if (product.selling_price == null) {
+                        showStatus('Set a selling price in Inventory before selling this product.', 'error');
+                        return;
+                    }
+                    addToBasket(product.id, product.name, product.selling_price, product.current_stock);
+                });
+                return card;
+            }));
         }
 
         // Basket lines are keyed by type, so a product and a service with the same id never collide.

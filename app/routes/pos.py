@@ -5,9 +5,10 @@ from flask_login import login_required, current_user
 import uuid
 
 from ..tenant_db import (
-    get_all_products, get_all_services,
+    get_all_services,
     complete_sale
 )
+from ..services import product_search
 
 pos_bp = Blueprint("pos", __name__)
 
@@ -23,25 +24,24 @@ def index():
 @pos_bp.route("/products/search")
 @login_required
 def search_products():
-    """Search products by query (tyre size, brand, code, name)."""
+    """Search the signed-in shop's products by name, code, category, brand, tyre size, pattern and metadata."""
     tid = current_user.tenant_id
     query = request.args.get("q", "").strip()
 
     if not query:
         return jsonify([])
 
-    products = get_all_products(tid, query)
-
-    # Filter to only product data needed for POS
     results = []
-    for p in products:
+    for p in product_search.search_products(tid, query):
         results.append({
             "id": p["id"],
             "code": p["code"],
             "name": p["name"],
-            "brand": p.get("brand", ""),
-            "tyre_size": p.get("tyre_size", ""),
-            "condition": p.get("condition", ""),
+            "category": p.get("category") or "",
+            "brand": p.get("brand") or "",
+            "tyre_size": p.get("tyre_size") or "",
+            "pattern": p.get("pattern") or "",
+            "condition": p.get("condition") or "",
             "current_stock": p["current_stock"],
             "selling_price": p.get("selling_price")  # Column (authoritative)
         })
