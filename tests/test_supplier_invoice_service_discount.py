@@ -106,7 +106,8 @@ def table(sql):
 
 
 def test_delivery_line_and_discount_vat_exclusive(app, client, auth_headers):
-    iid = ready(app, client, delivery_discount_invoice(), [21, 24, "service"], discount=261.50, discount_vat=39.23)
+    iid = ready(app, client, delivery_discount_invoice(), [21, 24, "service"], discount=261.50, discount_vat=39.23,
+                discount_scope="invoice")
     state = preview(app, iid)
     service = state["lines"][2]
     assert service["service"] is True and service["product_id"] is None and service["projected_stock"] is None
@@ -146,7 +147,7 @@ def test_vat_inclusive_invoice_with_labour_line(app, client, auth_headers):
 
 
 def test_vat_inclusive_invoice_with_discount(app, client, auth_headers):
-    iid = ready(app, client, vat_inclusive_discount_invoice(), ["new"], discount=100.00, discount_vat=15.00)
+    iid = ready(app, client, vat_inclusive_discount_invoice(), ["new"], discount=100.00, discount_vat=15.00, discount_scope="invoice")
     state = preview(app, iid)
     expected = (Decimal("1780.50") * Decimal("3461") / Decimal("3561")).quantize(Decimal("0.0001"))
     assert state["lines"][0]["effective_unit_cost"] == str(expected) == "1730.5000"
@@ -161,9 +162,11 @@ def test_vat_inclusive_invoice_with_discount(app, client, auth_headers):
     ({"discount": 200.00, "discount_vat": 39.23}, "must reconcile with the invoice subtotal and VAT"),
     ({"discount": 261.50, "discount_vat": 30.00}, "must reconcile with the invoice subtotal and VAT"),
     ({"discount": 20000.00, "discount_vat": 0, "subtotal": 0, "vat": 1569.00, "invoice_total": 1569.00}, "larger than the invoice lines"),
+    ({"discount_scope": None}, "Choose what the discount applies to"),
 ])
 def test_discount_discrepancies_block_confirmation(app, client, auth_headers, change, message):
-    iid = ready(app, client, delivery_discount_invoice(), [21, 24, "service"], discount=261.50, discount_vat=39.23)
+    iid = ready(app, client, delivery_discount_invoice(), [21, 24, "service"], discount=261.50, discount_vat=39.23,
+                discount_scope="invoice")
     draft = review(client, iid)
     draft.update(change)
     assert save(client, iid, draft).status_code == 200
@@ -177,7 +180,7 @@ def test_service_only_invoice_and_unmarked_lines_are_refused(app, client, auth_h
     with pytest.raises(ReviewError, match="no stock lines"):
         preview(app, iid)
     iid = ready(app, client, {**delivery_discount_invoice(), "invoice_number": "DT-88241"}, [21, 24, "unresolved"],
-                discount=261.50, discount_vat=39.23)
+                discount=261.50, discount_vat=39.23, discount_scope="invoice")
     draft = review(client, iid)
     draft["items"][2].update(match_type="unresolved", matched_product_id=None)
     save(client, iid, draft)
@@ -214,7 +217,14 @@ def test_drafts_saved_before_discounts_still_confirm_with_the_same_fingerprint(a
     # The fingerprint is computed exactly as before discounts existed (no discount keys in the hashed draft).
     from app.services.supplier_invoice_review import ReviewDraft
     dumped = ReviewDraft.model_validate(old).model_dump(mode="json")
-    assert dumped.pop("discount") is None and dumped.pop("discount_vat") is None
+    assert dumped.pop("discount") is None and dumped.pop("discount_vat") is None and dumped.pop("discount_scope") is None
+    for item in dumped["items"]:
+        assert item.pop("discount_applies") is None
+    # What is hashed is exactly the field set drafts had before this change.
+    assert set(dumped) == {"version", "supplier_name", "invoice_number", "invoice_date", "subtotal", "vat",
+                           "invoice_total", "line_totals_include_vat", "items"}
+    assert all(set(item) == {"product_code", "product_description", "brand", "tyre_size", "pattern_model", "quantity",
+                             "unit_cost", "line_total", "vat", "match_type", "matched_product_id"} for item in dumped["items"])
     with app.app_context():
         from app.services.supplier_invoice_confirmation import _serializer
         signed = _serializer().loads(state["token"])
@@ -277,7 +287,10 @@ def test_non_stock_and_discount_in_the_review_screen(live):
         page.fill("#discount", "261.50")
         expect(recon).to_contain_text("Enter the VAT on the discount (0 if it has none).")
         page.fill("#discount_vat", "39.23")
+        expect(recon).to_contain_text("Choose what the discount applies to.")     # never assumed
+        page.select_option("#discount_scope", "invoice")
         expect(recon.locator(".is-bad")).to_have_count(0)
+        expect(recon).to_contain_text("Discount spread over 3 items worth 10,460.00 (2.50%).")
         expect(recon).to_contain_text("Lines less discount 261.50 equal the subtotal (10,198.50).")
         expect(recon).to_contain_text("Line VAT less VAT on discount 39.23 equals the invoice VAT (1,529.77).")
         expect(page.locator("#purchase-estimate")).to_have_text("Stock cost ZAR 9,954.75")   # (5800 + 4410) × 0.975

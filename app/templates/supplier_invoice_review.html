@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/supplier-invoice-review.css', v='compact-1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/supplier-invoice-review.css', v='compact-2') }}">
 <div class="invoice-review">
   <form id="review-form" novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -51,7 +51,16 @@
             </details>
             <div class="ir-totals" id="totals">
               <label class="ir-total-row">Discount <span class="ir-hint">excl. VAT</span><input class="form-control form-control-sm" id="discount" name="discount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="None" value="{{ state.draft.discount if state.draft.discount is not none else '' }}"></label>
+              <label class="ir-total-row ir-scope-row">Discount applies to
+                <select class="form-select form-select-sm" id="discount_scope">
+                  <option value="">Choose…</option>
+                  <option value="invoice" {% if state.draft.discount_scope == 'invoice' %}selected{% endif %}>Entire invoice</option>
+                  <option value="stock" {% if state.draft.discount_scope == 'stock' %}selected{% endif %}>Stock products only</option>
+                  <option value="selected" {% if state.draft.discount_scope == 'selected' %}selected{% endif %}>Selected invoice items only</option>
+                </select></label>
+              <p class="ir-scope-note small" id="discount-scope-note" hidden></p>
               <label class="ir-total-row">VAT on discount<input class="form-control form-control-sm" id="discount_vat" name="discount_vat" type="number" min="0" step="0.01" inputmode="decimal" placeholder="None" value="{{ state.draft.discount_vat if state.draft.discount_vat is not none else '' }}"></label>
+              <p class="ir-vat-hint small" id="discount-vat-hint" hidden><span></span> <button type="button" class="btn btn-link btn-sm p-0" id="use-expected-vat">Use this</button></p>
               <label class="ir-total-row">Subtotal <span class="ir-hint">excl. VAT</span><input class="form-control form-control-sm" id="subtotal" name="subtotal" type="number" min="0" step="0.01" inputmode="decimal" value="{{ state.draft.subtotal if state.draft.subtotal is not none else '' }}"></label>
               <label class="ir-total-row">Invoice VAT<input class="form-control form-control-sm" id="vat" name="vat" type="number" min="0" step="0.01" inputmode="decimal" value="{{ state.draft.vat if state.draft.vat is not none else '' }}"></label>
               <label class="ir-total-row ir-grand">Invoice total<input class="form-control form-control-sm" id="invoice_total" name="invoice_total" type="number" min="0" step="0.01" inputmode="decimal" value="{{ state.draft.invoice_total if state.draft.invoice_total is not none else '' }}"></label>
@@ -77,7 +86,7 @@
 <template id="review-line-template">
   <tr class="ir-row">
     <td class="ir-n"><span class="line-number"></span></td>
-    <td class="ir-item"><div class="ir-desc"></div><div class="ir-sub"></div><div class="line-check"></div></td>
+    <td class="ir-item"><div class="ir-desc"></div><div class="ir-sub"></div><label class="ir-disc" hidden><input type="checkbox" class="form-check-input discount-applies"> Discount applies</label><div class="ir-disc-info"></div><div class="line-check"></div></td>
     <td class="num" data-label="Qty"><input data-field="quantity" type="number" min="0.001" max="1000000" step="0.001" inputmode="decimal" class="form-control form-control-sm" aria-label="Quantity"></td>
     <td class="num" data-label="Unit cost"><input data-field="unit_cost" type="number" min="0" step="0.0001" inputmode="decimal" class="form-control form-control-sm" aria-label="Unit cost excluding VAT"></td>
     <td class="num" data-label="Line total"><input data-field="line_total" type="number" min="0" step="0.01" inputmode="decimal" class="form-control form-control-sm" aria-label="Line total"></td>
@@ -95,6 +104,15 @@
           <label>Pattern / model<input data-field="pattern_model" class="form-control form-control-sm" maxlength="100"></label>
           <label>Line VAT<input data-field="vat" type="number" min="0" step="0.01" inputmode="decimal" class="form-control form-control-sm"></label>
           <div class="ir-wide line-source-warnings small"></div>
+          <dl class="ir-wide ir-preview">
+            <div><dt>Current stock</dt><dd class="stock-current"></dd></div>
+            <div><dt>To add</dt><dd class="stock-add"></dd></div>
+            <div><dt>Projected stock</dt><dd class="stock-after"></dd></div>
+            <div><dt>Qty × unit cost</dt><dd class="line-estimate"></dd></div>
+            <div><dt>Discount allocated</dt><dd class="line-discount"></dd></div>
+            <div><dt>Final unit cost</dt><dd class="line-final"></dd></div>
+          </dl>
+          <p class="ir-wide small text-muted mb-0">Stock shown is a preview, not a reservation. Final costs are checked again on the confirmation page.</p>
         </div>
         <div class="ir-matcher">
           <label class="search-label">Find product<input class="form-control form-control-sm product-search" type="search" placeholder="Code, size, brand or pattern" autocomplete="off" maxlength="120"></label>
@@ -116,5 +134,5 @@
 {% block scripts %}
 <script id="review-state" type="application/json">{{ state|tojson }}</script>
 <script>window.invoiceReviewUrls = {save: {{ url_for('supplier_invoices.save_review_draft', invoice_id=state.invoice_id)|tojson }}, products: {{ url_for('supplier_invoices.search_review_products')|tojson }}};</script>
-<script src="{{ url_for('static', filename='js/supplier-invoice-review.js', v='compact-1') }}" defer></script>
+<script src="{{ url_for('static', filename='js/supplier-invoice-review.js', v='compact-2') }}" defer></script>
 {% endblock %}

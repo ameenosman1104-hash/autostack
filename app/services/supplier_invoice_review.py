@@ -30,6 +30,8 @@ class ReviewLine(BaseModel):
     # "service" is a non-stock line (delivery, labour, fees): it counts in the invoice totals but never in stock.
     match_type: Literal["unresolved", "existing", "new", "service"] = "unresolved"
     matched_product_id: StrictInt | None = Field(default=None, gt=0)
+    # Only used when the invoice discount applies to selected items. None (older drafts) means not selected.
+    discount_applies: StrictBool | None = None
 
     @field_validator("quantity", "unit_cost", "line_total", "vat", mode="before")
     @classmethod
@@ -61,6 +63,9 @@ class ReviewDraft(BaseModel):
     # neither; they then reconcile exactly as before (no discount), so missing values are never guessed.
     discount: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=2)
     discount_vat: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=2)
+    # What the discount applies to: the entire invoice, stock products only, or lines marked discount_applies.
+    # Required whenever there is a discount; never assumed.
+    discount_scope: Literal["invoice", "stock", "selected"] | None = None
     line_totals_include_vat: StrictBool | None = None
     items: list[ReviewLine] = Field(max_length=200)
 

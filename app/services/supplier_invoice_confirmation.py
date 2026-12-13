@@ -21,6 +21,56 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
+CENT, COST_PLACES = Decimal("0.01"), Decimal("0.0001")
+DISCOUNT_SCOPES = {"invoice": "Entire invoice", "stock": "Stock products only", "selected": "Selected invoice items only"}
+
+
+def _split(total, weights):
+    """Split total (in cents) in proportion to weights; rounding cents go to the largest weight so shares add up exactly."""
+    base = sum(weights)
+    if not total or not base:
+        return [Decimal("0.00")] * len(weights)
+    shares = [(total * w / base).quantize(CENT, ROUND_HALF_UP) for w in weights]
+    largest = max(range(len(weights)), key=lambda i: weights[i])
+    shares[largest] += total - sum(shares)
+    return shares
+
+
+def allocate_discount(draft, lines, discount, discount_vat):
+    """Spread an invoice discount over the lines it applies to, in proportion to their value excluding VAT.
+
+    Adds to every line: discount_eligible, allocated_discount, allocated_discount_vat and effective_unit_cost
+    (unit cost less the line's share of the discount per unit; this is the stock cost price saved)."""
+    for line in lines:
+        line.update(discount_eligible=False, allocated_discount="0.00", allocated_discount_vat="0.00",
+                    effective_unit_cost=line["unit_cost"])
+    if not discount:
+        return None
+    scope = draft.discount_scope
+    if scope == "invoice":
+        eligible = lines
+    elif scope == "stock":
+        eligible = [line for line in lines if not line["service"]]
+    else:
+        eligible = [line for line in lines if draft.items[line["index"]].discount_applies is True]
+        if not eligible:
+            raise ReviewError("Select the invoice items the discount applies to")
+    nets = [Decimal(line["net"]) for line in eligible]
+    vats = [Decimal(line["vat"]) for line in eligible]
+    if discount > sum(nets):
+        raise ReviewError("The discount is larger than the items it applies to")
+    if discount_vat > sum(vats):
+        raise ReviewError("The VAT on the discount is larger than the VAT of the items it applies to")
+    for line, share, share_vat in zip(eligible, _split(discount, nets), _split(discount_vat, vats)):
+        quantity, unit = Decimal(line["quantity"]), Decimal(line["unit_cost"])
+        line.update(discount_eligible=True, allocated_discount=str(share), allocated_discount_vat=str(share_vat),
+                    effective_unit_cost=str((unit - share / quantity).quantize(COST_PLACES, ROUND_HALF_UP)))
+    # VAT the discount would remove at each eligible line's own VAT rate. Suppliers may print a different figure
+    # (for example VAT charged before a settlement discount), so this is shown for checking, never applied.
+    expected = sum((Decimal(l["allocated_discount"]) * Decimal(l["vat"]) / Decimal(l["net"]) for l in eligible if Decimal(l["net"])), Decimal(0))
+    return expected.quantize(CENT, ROUND_HALF_UP)
+
+
 def _prepare(conn, invoice_id):
     invoice = _invoice(conn, invoice_id)
     if invoice["status"] not in {"extracted", "reviewed"}:
@@ -52,6 +102,8 @@ def _prepare(conn, invoice_id):
         raise ReviewError("Enter the discount amount excluding VAT, or clear the VAT on discount")
     if draft.discount is not None and draft.discount > 0 and draft.discount_vat is None:
         raise ReviewError("Enter the VAT on the discount (0 if the discount has no VAT)")
+    if draft.discount is not None and draft.discount > 0 and draft.discount_scope is None:
+        raise ReviewError("Choose what the discount applies to: the entire invoice, stock products only or selected items")
     discount = draft.discount or Decimal(0)
     discount_vat = draft.discount_vat or Decimal(0)
     if abs(draft.subtotal + draft.vat - draft.invoice_total) > tolerance:
@@ -111,13 +163,7 @@ def _prepare(conn, invoice_id):
                           "reconcile with the invoice subtotal and VAT")
     if not any(not line["service"] for line in lines):
         raise ReviewError("This invoice has no stock lines. Nothing would be added to stock.")
-    # The discount lowers what each line actually cost, in proportion to its value excluding VAT.
-    factor = (net_sum - discount) / net_sum if discount and net_sum else Decimal(1)
-    for line in lines:
-        if discount:
-            line["effective_unit_cost"] = str((Decimal(line["unit_cost"]) * factor).quantize(Decimal("0.0001"), ROUND_HALF_UP))
-        else:
-            line["effective_unit_cost"] = line["unit_cost"]
+    allocate_discount(draft, lines, discount, discount_vat)
     grouped = {}
     for line in lines:
         if line["product_id"] is not None:
@@ -135,9 +181,12 @@ def _prepare(conn, invoice_id):
         if normalized(other["supplier_name"])+":"+normalized(other["invoice_number"]) == identity:
             raise ReviewError("This supplier invoice has already been processed", 409)
     dumped = draft.model_dump(mode="json")
-    if draft.discount is None and draft.discount_vat is None:
-        # Keep fingerprints of drafts without a discount identical to those computed before discounts existed.
-        dumped.pop("discount"); dumped.pop("discount_vat")
+    # Keep fingerprints of drafts that do not use discounts identical to those computed before discounts existed.
+    if draft.discount is None and draft.discount_vat is None and draft.discount_scope is None:
+        dumped.pop("discount"); dumped.pop("discount_vat"); dumped.pop("discount_scope")
+    for item in dumped["items"]:
+        if item.get("discount_applies") is None:
+            item.pop("discount_applies", None)
     fingerprint = _digest({"draft": dumped, "products": identities})
     return draft, lines, identity, fingerprint
 
@@ -148,7 +197,11 @@ def confirmation_preview(tenant_id, invoice_id):
         conn.execute("BEGIN")
         draft, lines, identity, fingerprint = _prepare(conn, invoice_id)
         token = _serializer().dumps({"tenant": tenant_id, "invoice": invoice_id, "version": draft.version, "hash": fingerprint})
-        return {"invoice_id": invoice_id, "draft": draft.model_dump(mode="json"), "lines": lines, "token": token}
+        # Re-running the allocation is idempotent; it returns the VAT on the discount expected at the lines' rates.
+        expected_vat = allocate_discount(draft, lines, draft.discount or Decimal(0), draft.discount_vat or Decimal(0))
+        return {"invoice_id": invoice_id, "draft": draft.model_dump(mode="json"), "lines": lines, "token": token,
+                "discount_scope_label": DISCOUNT_SCOPES.get(draft.discount_scope) if draft.discount else None,
+                "expected_discount_vat": str(expected_vat) if expected_vat is not None else None}
     finally:
         conn.rollback()
         conn.close()
@@ -190,6 +243,7 @@ def confirm_invoice(tenant_id, invoice_id, payload, actor):
                    "supplier_name": draft.supplier_name, "invoice_date": draft.invoice_date,
                    "subtotal": str(draft.subtotal), "vat": str(draft.vat), "invoice_total": str(draft.invoice_total),
                    "discount": str(draft.discount or 0), "discount_vat": str(draft.discount_vat or 0),
+                   "discount_scope": draft.discount_scope if draft.discount else None,
                    "line_totals_include_vat": draft.line_totals_include_vat, "review_version": draft.version,
                    "new_product_lines": new_indices, "products_updated": 0, "lines": [], "actor": actor}
         # Unique invoice PK and normalized supplier identity reserve processing within this transaction.

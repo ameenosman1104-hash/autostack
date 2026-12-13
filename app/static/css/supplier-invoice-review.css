@@ -118,3 +118,24 @@ button.ir-chip {cursor:pointer}
   .review-actions .btn {flex:1 1 0;padding:.5rem .4rem!important}
   .ir-chip-count {margin-left:0}
 }
+
+/* Discount scope and per-line preview */
+.ir-disc {display:inline-flex;align-items:center;gap:.35rem;margin-top:.25rem;font-size:.8rem;color:var(--text-primary,#e6e6e6);cursor:pointer}
+.ir-disc .form-check-input {margin:0}
+.ir-disc-info {font-size:.78rem;color:var(--ir-new)}
+.ir-disc-info:empty {display:none}
+.ir-scope-note, .ir-vat-hint {margin:-.15rem 0 .35rem;color:var(--ir-warn);text-align:left}
+.ir-vat-hint .btn-link {color:var(--accent-primary,#00ff64);font-size:inherit;vertical-align:baseline}
+.ir-total-row select.form-select {padding:.2rem 1.6rem .2rem .45rem;height:1.9rem;font-size:.82rem}
+.ir-preview {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.4rem .75rem;margin:.25rem 0 0;padding:.6rem .75rem;border:1px solid var(--border-color,#3a3a3a);border-radius:.5rem;background:var(--bg-primary,#1a1a1a)}
+.ir-preview div {min-width:0}
+.ir-preview dt {font-size:.72rem;font-weight:500;color:var(--text-muted,#a0a0a0)}
+.ir-preview dd {margin:0;font-size:.9rem;font-variant-numeric:tabular-nums;color:var(--text-primary,#e6e6e6)}
+@media (max-width:760px) {.ir-preview {grid-template-columns:repeat(2,minmax(0,1fr))} .ir-scope-note, .ir-vat-hint {text-align:left}}
+.ir-total-row.ir-scope-row {grid-template-columns:minmax(0,1fr) 13rem}
+/* The app's mobile styles enlarge every input; keep this checkbox a checkbox and make the whole label the tap target. */
+.ir-row .ir-disc input[type="checkbox"] {width:1.15rem!important;height:1.15rem!important;min-width:0!important;min-height:0!important;padding:0!important;flex:0 0 auto}
+@media (max-width:760px) {
+  .ir-disc {min-height:2.25rem;padding-right:.5rem}
+  .ir-total-row.ir-scope-row {grid-template-columns:1fr;gap:.3rem}
+}

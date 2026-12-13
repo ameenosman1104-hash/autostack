@@ -41,6 +41,50 @@
   const resolved = (item, index) => item.match_type === 'new' || item.match_type === 'service' ||
     (item.match_type === 'existing' && !!(state.previews[index] || {}).selected_product);
   const decimalOrZero = value => amount(value) || 0;
+  const cents = value => Math.round(value * 100 + 1e-7);  // epsilon: match the server's half-up rounding on exact halves
+
+  // Mirrors allocate_discount on the server (which is authoritative): the discount is spread over eligible lines
+  // in proportion to their value excluding VAT, in whole cents, with rounding cents on the largest line.
+  function eligibleFor(item) {
+    const scope = state.draft.discount_scope;
+    if (scope === 'invoice') return true;
+    if (scope === 'stock') return item.match_type !== 'service';
+    if (scope === 'selected') return item.discount_applies === true;
+    return false;
+  }
+  function split(total, weights) {
+    const base = weights.reduce((a, b) => a + b, 0);
+    if (!total || !base) return weights.map(() => 0);
+    const shares = weights.map(w => cents(total * w / base));
+    let largest = 0; weights.forEach((w, i) => {if (w > weights[largest]) largest = i;});
+    shares[largest] += cents(total) - shares.reduce((a, b) => a + b, 0);
+    return shares.map(c => c / 100);
+  }
+  function allocation() {
+    const discount = decimalOrZero(state.draft.discount), discountVat = decimalOrZero(state.draft.discount_vat);
+    const result = state.draft.items.map(() => ({eligible: false, share: 0, shareVat: 0}));
+    const info = {discount, discountVat, eligible: [], base: null, vatBase: null, expectedVat: null, ready: false};
+    if (!discount || !state.draft.discount_scope) return {lines: result, info};
+    state.draft.items.forEach((item, index) => {if (eligibleFor(item)) info.eligible.push(index);});
+    const nets = info.eligible.map(i => netOf(state.draft.items[i])), vats = info.eligible.map(i => amount(state.draft.items[i].vat));
+    if (!info.eligible.length || nets.some(v => v === null) || vats.some(v => v === null)) return {lines: result, info};
+    info.base = nets.reduce((a, b) => a + b, 0); info.vatBase = vats.reduce((a, b) => a + b, 0);
+    if (discount > info.base + 0.005) return {lines: result, info};
+    const shares = split(discount, nets), vatShares = split(discountVat, vats);
+    let expected = 0;
+    info.eligible.forEach((i, k) => {
+      result[i] = {eligible: true, share: shares[k], shareVat: vatShares[k]};
+      if (nets[k]) expected += shares[k] * vats[k] / nets[k];
+    });
+    info.expectedVat = Math.round(expected * 100 + 1e-7) / 100; info.ready = true;
+    return {lines: result, info};
+  }
+  function finalUnit(item, share) {
+    const qty = amount(item.quantity), cost = amount(item.unit_cost);
+    if (qty === null || cost === null || qty <= 0) return null;
+    return Math.round((cost - share / qty) * 10000) / 10000;
+  }
+  const fmtCost = value => Number(value).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 4});
 
   function projected() {
     const grouped = new Map();
@@ -50,7 +94,7 @@
     return grouped;
   }
 
-  function renderLine(index, grouped) {
+  function renderLine(index, grouped, alloc) {
     const item = state.draft.items[index], meta = state.previews[index] || {};
     const {row, detail} = lines[index];
     row.querySelector('.ir-desc').textContent = item.product_description || 'No description';
@@ -88,6 +132,23 @@
       badge.textContent = 'Choose match';
       stock.textContent = count ? `${count} suggestion${count === 1 ? '' : 's'} · not selected` : 'No suggestions · search or add new';
     }
+    // Restored from the previous layout: the full stock preview and cost estimate for this line.
+    const current = item.match_type === 'existing' && meta.selected_product ? amount(meta.current_stock) : item.match_type === 'new' ? 0 : null;
+    const after = current === null || qty === null ? null : current + (item.match_type === 'existing' ? grouped.get(item.matched_product_id) : qty);
+    const cost = amount(item.unit_cost), mine = alloc.lines[index];
+    detail.querySelector('.stock-current').textContent = item.match_type === 'service' ? 'Non-stock' : current === null ? 'Choose a product' : current;
+    detail.querySelector('.stock-add').textContent = item.match_type === 'service' ? 'Nothing' : qty === null ? 'Missing quantity' : qty;
+    detail.querySelector('.stock-after').textContent = item.match_type === 'service' ? 'Unchanged' : after === null ? 'Not available' : after;
+    detail.querySelector('.line-estimate').textContent = qty === null || cost === null ? 'Missing quantity or unit cost' : fmt(qty * cost);
+    const discounted = alloc.info.discount > 0;
+    detail.querySelector('.line-discount').textContent = !discounted ? 'No discount' : !state.draft.discount_scope ? 'Choose what it applies to'
+      : !mine.eligible ? 'Not discounted' : '-' + fmt(mine.share);
+    const final = finalUnit(item, mine.share);
+    detail.querySelector('.line-final').textContent = final === null ? 'Not available' : fmtCost(final) + (item.match_type === 'service' ? ' (not a stock cost)' : '');
+    const disc = row.querySelector('.ir-disc');
+    disc.hidden = state.draft.discount_scope !== 'selected';
+    disc.querySelector('input').checked = item.discount_applies === true;
+    row.querySelector('.ir-disc-info').textContent = discounted && mine.eligible && final !== null ? `Discount -${fmt(mine.share)} · final unit cost ${fmtCost(final)}` : '';
     detail.querySelector('.ir-new-note').hidden = item.match_type !== 'new';
     detail.querySelector('.ir-service-note').hidden = item.match_type !== 'service';
     detail.querySelector('.line-source-warnings').textContent = (meta.source_warnings || []).join(' ');
@@ -113,7 +174,7 @@
     bar.append(node('span', 'ir-chip-count', `${state.draft.items.length} line${state.draft.items.length === 1 ? '' : 's'}`));
   }
 
-  function renderTotals() {
+  function renderTotals(alloc) {
     const list = $('reconciliation'); list.replaceChildren();
     const add = (ok, text) => {const li = node('li', ok === null ? 'is-missing' : ok ? 'is-ok' : 'is-bad'); li.append(node('i', 'bi ' + (ok === null ? 'bi-dash-circle' : ok ? 'bi-check-circle' : 'bi-exclamation-triangle'))); li.append(document.createTextNode(' ' + text)); list.append(li);};
     const nets = state.draft.items.map(netOf), vats = state.draft.items.map(item => amount(item.vat));
@@ -123,6 +184,13 @@
     if (state.draft.line_totals_include_vat === null || state.draft.line_totals_include_vat === undefined) add(null, 'Choose whether line totals include VAT.');
     if (discount === null && discountVat !== null) add(false, 'Enter the discount excluding VAT, or clear the VAT on discount.');
     if (discount !== null && discount > 0 && discountVat === null) add(false, 'Enter the VAT on the discount (0 if it has none).');
+    const scope = state.draft.discount_scope, info = alloc.info;
+    if (discount > 0 && !scope) add(false, 'Choose what the discount applies to.');
+    if (discount > 0 && scope === 'selected' && !info.eligible.length) add(false, 'Tick the items the discount applies to.');
+    if (discount > 0 && scope === 'stock' && !info.eligible.length) add(false, 'There are no stock lines for the discount to apply to.');
+    if (info.base !== null && discount > info.base + 0.005) add(false, `The discount (${fmt(discount)}) is larger than the items it applies to (${fmt(info.base)}).`);
+    if (info.vatBase !== null && (discountVat || 0) > info.vatBase + 0.005) add(false, `The VAT on the discount is larger than the VAT of the items it applies to (${fmt(info.vatBase)}).`);
+    if (info.ready) add(true, `Discount spread over ${info.eligible.length} item${info.eligible.length === 1 ? '' : 's'} worth ${fmt(info.base)} (${(discount / info.base * 100).toFixed(2)}%).`);
     if (nets.some(v => v === null) || subtotal === null) add(null, 'Lines and subtotal: some values are missing.');
     else {
       const sum = nets.reduce((a, b) => a + b, 0), after = sum - (discount || 0);
@@ -140,15 +208,14 @@
   }
 
   function renderEstimate() {
-    let estimate = 0, complete = true, netAll = 0;
-    state.draft.items.forEach(item => {
-      const net = netOf(item); if (net !== null) netAll += net;
+    let estimate = 0, complete = true;
+    const alloc = allocation();
+    state.draft.items.forEach((item, index) => {
       if (item.match_type === 'service') return;  // non-stock lines never become stock cost
       const qty = amount(item.quantity), cost = amount(item.unit_cost);
-      if (qty === null || cost === null) complete = false; else estimate += qty * cost;
+      if (qty === null || cost === null) complete = false; else estimate += qty * cost - alloc.lines[index].share;
     });
-    const discount = decimalOrZero(state.draft.discount);
-    if (discount && netAll > 0) estimate *= (netAll - discount) / netAll;
+    const discount = alloc.info.ready ? alloc.info.discount : 0;
     $('purchase-estimate').textContent = 'Stock cost ' + (state.currency ? state.currency + ' ' : '') + fmt(estimate);
     $('estimate-note').textContent = (complete ? 'Preview only' : 'Partial: some costs missing') + (discount ? ' · after discount' : '');
   }
@@ -160,10 +227,21 @@
     $('checks-count').className = 'badge ' + (state.warnings.length ? 'text-bg-warning' : 'text-bg-secondary');
   }
 
+  function renderDiscountHints(alloc) {
+    const info = alloc.info, scope = state.draft.discount_scope;
+    const note = $('discount-scope-note');
+    note.hidden = !(info.discount > 0 && scope === 'selected');
+    note.textContent = `Tick "Discount applies" on each item it covers (${info.eligible.length} selected).`;
+    const hint = $('discount-vat-hint');
+    const show = info.ready && info.expectedVat !== null && Math.abs(info.expectedVat - info.discountVat) > 0.005;
+    hint.hidden = !show;
+    if (show) hint.querySelector('span').textContent = `At the VAT rates of these items, VAT on the discount would be ${fmt(info.expectedVat)}.`;
+  }
+
   function render() {
-    const grouped = projected();
-    state.draft.items.forEach((_, index) => renderLine(index, grouped));
-    renderStatus(); renderTotals(); renderEstimate();
+    const grouped = projected(), alloc = allocation();
+    state.draft.items.forEach((_, index) => renderLine(index, grouped, alloc));
+    renderStatus(); renderTotals(alloc); renderEstimate(); renderDiscountHints(alloc);
   }
 
   function showResults(index, products, isSearch) {
@@ -236,6 +314,7 @@
         if (['product_code', 'brand', 'tyre_size', 'pattern_model'].includes(key)) {clearTimeout(timer); timer = setTimeout(search, 350);}
       });
     }));
+    row.querySelector('.discount-applies').addEventListener('change', event => {item.discount_applies = event.target.checked ? true : null; changed(); render();});
     const searchInput = detail.querySelector('.product-search');
     searchInput.id = `product-search-${index}`;
     searchInput.addEventListener('input', () => {clearTimeout(timer); timer = setTimeout(search, 300);});
@@ -262,6 +341,12 @@
   });
 
   ['supplier_name', 'invoice_number', 'invoice_date', 'discount', 'discount_vat', 'subtotal', 'vat', 'invoice_total'].forEach(key => $(key).addEventListener('input', event => {state.draft[key] = event.target.value || null; changed(); render();}));
+  $('discount_scope').addEventListener('change', event => {state.draft.discount_scope = event.target.value || null; changed(); render();});
+  $('use-expected-vat').addEventListener('click', () => {
+    const {info} = allocation();
+    if (info.expectedVat === null) return;
+    $('discount_vat').value = info.expectedVat.toFixed(2); state.draft.discount_vat = info.expectedVat.toFixed(2); changed(); render();
+  });
   $('line_totals_include_vat').addEventListener('change', event => {state.draft.line_totals_include_vat = event.target.value === '' ? null : event.target.value === 'true'; changed(); render();});
 
   // Original invoice: collapsed by default, loaded only when first opened, and remembered on this device.
