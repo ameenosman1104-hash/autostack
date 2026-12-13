@@ -72,7 +72,7 @@ const existing = {{ (quotation|tojson) if editing else 'null' }};
 const editing = existing !== null;
 const items = [];
 const qs = (id) => document.getElementById(id);
-const money = (v) => (Math.round((Number(v) || 0) + Number.EPSILON) * 100 / 100).toFixed(2);
+const money = (v) => (Math.round(((Number(v) || 0) + Number.EPSILON) * 100) / 100).toFixed(2);
 const today = new Date().toISOString().slice(0, 10);
 
 function showError(message) { const box = qs('formError'); box.textContent = message; box.classList.remove('d-none'); window.scrollTo(0, 0); }
@@ -82,42 +82,57 @@ function addItem(seed) { items.push(Object.assign({item_type: 'custom', descript
 
 function render() {
   const body = qs('itemRows'); body.innerHTML = '';
-  let subtotal = 0, total = 0;
   items.forEach((it, idx) => {
-    const line = (Number(it.quantity) || 0) * (Number(it.unit_price) || 0) * (1 - (Number(it.discount_pct) || 0) / 100);
-    subtotal += (Number(it.quantity) || 0) * (Number(it.unit_price) || 0); total += line;
     const tr = document.createElement('tr');
     const desc = document.createElement('td');
     desc.innerHTML = '';
     const title = document.createElement('div'); title.className = 'fw-semibold'; title.textContent = it.description;
     desc.appendChild(title);
     if (it.detail) { const d = document.createElement('small'); d.className = 'text-muted'; d.textContent = it.detail; desc.appendChild(d); }
+    if (it.price_missing) { const p = document.createElement('div'); p.className = 'small text-warning'; p.textContent = 'Price not set: enter the price to quote'; desc.appendChild(p); }
     if (it.item_type === 'custom') {
       const input = document.createElement('input'); input.className = 'form-control form-control-sm mt-1'; input.value = it.description; input.maxLength = 200; input.placeholder = 'Description';
       input.oninput = () => { it.description = input.value; recalc(); }; desc.appendChild(input);
     }
     tr.appendChild(desc);
     tr.appendChild(inputCell(it, 'quantity', '0.0001', '1', 'number'));
-    const priceCell = inputCell(it, 'unit_price', '0', '0.01', 'number', !(isAdmin || it.item_type === 'custom'));
+    const priceCell = inputCell(it, 'unit_price', it.price_missing ? '0.01' : '0', '0.01', 'number', !(isAdmin || it.item_type === 'custom' || it.price_missing));
+    if (it.price_missing) { const input = priceCell.querySelector('input'); input.placeholder = 'Enter price'; input.required = true; input.setAttribute('aria-label', 'Price for ' + it.description); }
     tr.appendChild(priceCell);
     tr.appendChild(inputCell(it, 'discount_pct', '0', '0.01', 'number', false, 100));
-    const lineCell = document.createElement('td'); lineCell.className = 'text-end'; lineCell.textContent = money(line); tr.appendChild(lineCell);
+    const lineCell = document.createElement('td'); lineCell.className = 'text-end line-total'; tr.appendChild(lineCell);
     const removeCell = document.createElement('td');
     const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'btn btn-sm btn-outline-danger'; remove.textContent = '✕';
     remove.onclick = () => { items.splice(idx, 1); render(); }; removeCell.appendChild(remove); tr.appendChild(removeCell);
     body.appendChild(tr);
   });
+  recalc();
+}
+// Same arithmetic as the server: line = qty x price x (1 - disc%), each line rounded to cents.
+function lineTotal(it) { return Number(money((Number(it.quantity) || 0) * (Number(it.unit_price) || 0) * (1 - (Number(it.discount_pct) || 0) / 100))); }
+function recalc() {
+  const cells = document.querySelectorAll('#itemRows td.line-total');
+  let subtotal = 0, total = 0;
+  items.forEach((it, idx) => {
+    const line = lineTotal(it);
+    subtotal += (Number(it.quantity) || 0) * (Number(it.unit_price) || 0); total += line;
+    if (cells[idx]) cells[idx].textContent = money(line);
+    if (it.price_missing && cells[idx]) {
+      const input = cells[idx].parentElement.querySelector('input[required]');
+      if (input) input.classList.toggle('is-invalid', !(Number(it.unit_price) > 0));
+    }
+  });
+  subtotal = Number(money(subtotal)); total = Number(money(total));
   qs('subtotal').textContent = money(subtotal);
   qs('discount').textContent = money(subtotal - total);
   qs('total').textContent = money(total);
 }
-function recalc() { const lines = document.querySelectorAll('#itemRows tr'); const sum = items.reduce((a, it) => a + (Number(it.quantity) || 0) * (Number(it.unit_price) || 0) * (1 - (Number(it.discount_pct) || 0) / 100), 0); qs('total').textContent = money(sum); }
 function inputCell(it, field, min, step, type, readonly, max) {
   const td = document.createElement('td'); const input = document.createElement('input');
   input.type = type; input.className = 'form-control form-control-sm'; input.value = it[field]; input.min = min; input.step = step;
   if (max) input.max = max; if (readonly) input.readOnly = true;
+  // Totals update while typing; no re-render here, so focus and the next field's input are never lost.
   input.oninput = () => { it[field] = input.value; recalc(); };
-  input.onchange = () => render();
   td.appendChild(input); return td;
 }
 
@@ -133,14 +148,29 @@ async function searchCustomers(term) {
   });
 }
 
+let productSearchSeq = 0;
 async function searchProducts(term) {
-  const box = qs('productResults'); box.innerHTML = '';
-  if (term.trim().length < 2) return;
+  const box = qs('productResults');
+  const seq = ++productSearchSeq;
+  if (term.trim().length < 2) { box.innerHTML = ''; return; }
   const rows = await (await fetch('{{ url_for("quotations.api_products") }}?q=' + encodeURIComponent(term))).json();
+  if (seq !== productSearchSeq) return;  // a newer search has started; never show older results over it
+  box.innerHTML = '';
   rows.forEach((p) => {
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'list-group-item list-group-item-action';
-    b.textContent = [p.brand, p.tyre_size, p.name].filter(Boolean).join(' · ') + '  —  ' + money(p.selling_price);
-    b.onclick = () => { addItem({item_type: 'product', product_id: p.id, description: p.name || p.code, detail: [p.brand, p.tyre_size, p.pattern].filter(Boolean).join(' '), unit_price: Number(p.selling_price) || 0}); box.innerHTML = ''; qs('productSearch').value = ''; };
+    const priced = p.selling_price !== null && p.selling_price !== undefined;
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'list-group-item list-group-item-action product-result';
+    const top = document.createElement('div'); top.className = 'd-flex justify-content-between gap-2';
+    const name = document.createElement('span'); name.className = 'fw-semibold'; name.textContent = p.name || p.code;
+    const price = document.createElement('span'); price.className = priced ? 'fw-semibold' : 'text-warning'; price.textContent = priced ? 'R' + money(p.selling_price) : 'Price not set';
+    top.append(name, price);
+    const detail = document.createElement('div'); detail.className = 'small text-muted';
+    detail.textContent = [p.brand, p.tyre_size, p.pattern].filter(Boolean).join(' · ');
+    const meta = document.createElement('div'); meta.className = 'small text-muted';
+    meta.textContent = [p.code ? 'SKU ' + p.code : '', 'Stock: ' + (Number(p.current_stock) || 0)].filter(Boolean).join(' · ');
+    b.append(top);
+    if (detail.textContent) b.append(detail);
+    b.append(meta);
+    b.onclick = () => { addItem({item_type: 'product', product_id: p.id, description: p.name || p.code, detail: [p.brand, p.tyre_size, p.pattern].filter(Boolean).join(' '), unit_price: priced ? Number(p.selling_price) : '', price_missing: !priced}); box.innerHTML = ''; qs('productSearch').value = ''; };
     box.appendChild(b);
   });
 }
@@ -165,6 +195,13 @@ if (existing) {
 }
 qs('saveBtn').onclick = async () => {
   clearError();
+  const unpriced = items.findIndex((it) => it.price_missing && !(Number(it.unit_price) > 0));
+  if (unpriced >= 0) {
+    showError('Enter a price for ' + items[unpriced].description + ': it has no selling price.');
+    const input = document.querySelectorAll('#itemRows tr')[unpriced]?.querySelector('input[required]');
+    if (input) { input.classList.add('is-invalid'); input.focus(); }
+    return;
+  }
   const payload = {
     customer_id: qs('customerId').value || null, customer_name: qs('customerName').value, customer_phone: qs('customerPhone').value,
     customer_email: qs('customerEmail').value, quote_date: qs('quoteDate').value, expiry_date: qs('expiryDate').value,

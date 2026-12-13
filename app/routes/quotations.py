@@ -167,11 +167,7 @@ def api_products():
     term = request.args.get("q", "").strip()
     if not term:
         return jsonify([])
-    rows = engine.search_products(current_user.tenant_id, term)
-    if not current_user.is_admin:
-        for row in rows:
-            row.pop("current_stock", None)
-    return jsonify(rows)
+    return jsonify(engine.search_products(current_user.tenant_id, term))
 
 
 @quotations_bp.route("/api/services")

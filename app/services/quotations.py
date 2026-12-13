@@ -114,8 +114,19 @@ def _items(conn, raw_items, policy):
             if not product:
                 raise QuotationError(f"Product not found on line {index}")
             product_id = product["id"]
+            unpriced = product["selling_price"] is None
             base = float(product["selling_price"] or 0)
             description = product["name"] or product["code"]
+            if unpriced:
+                # No selling price to protect: the quoted price must be entered by hand and be above zero.
+                entered = raw.get("unit_price")
+                try:
+                    entered = float(entered)
+                except (TypeError, ValueError):
+                    entered = 0.0
+                if not 0 < entered <= 10_000_000:
+                    raise QuotationError(f"Enter a price for {description} on line {index}: it has no selling price")
+                base = entered
             detail = " ".join(part for part in (product["brand"], product["tyre_size"], product["pattern"]) if part)
         elif kind == "service":
             service = conn.execute(
@@ -425,15 +436,10 @@ def create_customer(tid, name, phone="", email=""):
 
 
 def search_products(tid, term, limit=25):
-    conn = get_conn(tid)
-    try:
-        like = f"%{term}%"
-        rows = conn.execute("""SELECT id, code, name, brand, tyre_size, pattern, selling_price, current_stock
-                               FROM products WHERE deleted=0 AND (tyre_size LIKE ? OR brand LIKE ? OR name LIKE ? OR code LIKE ?)
-                               ORDER BY brand, tyre_size LIMIT ?""", (like, like, like, like, int(limit))).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
+    """Same ranked search as the POS (name, brand, tyre size in any spelling, pattern, SKU, imported columns)."""
+    from .product_search import search_products as shared_search
+    keys = ("id", "code", "name", "brand", "tyre_size", "pattern", "selling_price", "current_stock")
+    return [{key: row.get(key) for key in keys} for row in shared_search(tid, term, limit=limit)]
 
 
 def search_services(tid):
