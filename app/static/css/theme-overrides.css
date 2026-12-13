@@ -144,6 +144,77 @@ textarea.form-control {
   color: var(--text-primary) !important;
 }
 
+/* Bootstrap contextual classes paint cells, including hover overlays. */
+.table .table-warning,
+.table.table-warning {
+  --status-row-bg: #34250f;
+  --status-row-hover: #423015;
+}
+
+.table .table-danger,
+.table.table-danger {
+  --status-row-bg: #381b22;
+  --status-row-hover: #48232c;
+}
+
+.table .table-success,
+.table.table-success {
+  --status-row-bg: #142d22;
+  --status-row-hover: #1b3a2c;
+}
+
+.table tfoot .table-light {
+  --status-row-bg: #24282c;
+}
+
+.table .table-warning > *,
+.table .table-danger > *,
+.table .table-success > *,
+.table tfoot .table-light > *,
+.table:is(.table-warning, .table-danger, .table-success) > :not(caption) > * > * {
+  background-color: var(--status-row-bg) !important;
+  color: #f5f5f5 !important;
+  box-shadow: none !important;
+}
+
+.table-hover > tbody > :is(.table-warning, .table-danger, .table-success):hover > * {
+  background-color: var(--status-row-hover) !important;
+}
+
+.table tfoot .table-light > * {
+  font-weight: 700;
+}
+
+.table .badge-ok {
+  background: #143423;
+  color: #86efac;
+}
+
+.table .badge-low {
+  background: #4c350e;
+  color: #fde68a;
+}
+
+.table .badge-out {
+  background: #521e29;
+  color: #fda4af;
+}
+
+.table :is(.table-warning, .table-danger, .table-success) :is(.text-muted, .btn-outline-secondary) {
+  color: #e5e7eb !important;
+}
+
+.table :is(.table-warning, .table-danger, .table-success) .btn-outline-secondary {
+  --bs-btn-hover-bg: #454b52;
+  --bs-btn-hover-border-color: #737a82;
+}
+
+.table :is(.table-warning, .table-danger, .table-success) .btn-outline-danger {
+  color: #fda4af !important;
+  --bs-btn-hover-bg: #601f2c;
+  --bs-btn-hover-border-color: #fda4af;
+}
+
 .table-striped > tbody > tr:nth-of-type(odd) {
   background: var(--bg-secondary) !important;
 }
