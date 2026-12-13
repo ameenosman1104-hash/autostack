@@ -117,29 +117,46 @@ const prefill = {{ (prefill|tojson) }};
 const editing = existing !== null;
 const items = [];
 const qs = (id) => document.getElementById(id);
-const money = (v) => ((Math.round((Number(v) || 0) + Number.EPSILON) * 100) / 100).toFixed(2);
+const money = (v) => (Math.round(((Number(v) || 0) + Number.EPSILON) * 100) / 100).toFixed(2);
 const bail = (message) => { qs('formError').textContent = message; qs('formError').classList.remove('d-none'); window.scrollTo(0, 0); };
 const clearError = () => qs('formError').classList.add('d-none');
 const customerMode = () => (document.querySelector('input[name="customerMode"]:checked') || {value: 'existing'}).value;
 
-function lineTotal(it) { return (Number(it.quantity) || 0) * (Number(it.unit_price) || 0) * (1 - (Number(it.discount_pct) || 0) / 100); }
+// Same arithmetic as the server: each line is rounded to cents, and the job total is the sum of the lines.
+function lineTotal(it) { return Number(money((Number(it.quantity) || 0) * (Number(it.unit_price) || 0) * (1 - (Number(it.discount_pct) || 0) / 100))); }
+function recalc() {
+  items.forEach((it, idx) => {
+    document.querySelectorAll('[data-line-total="' + idx + '"]').forEach((el) => { el.textContent = (el.dataset.prefix || '') + money(lineTotal(it)); });
+    if (it.price_missing) document.querySelectorAll('input[data-item="' + idx + '"][data-key="unit_price"]').forEach((el) => el.classList.toggle('is-invalid', !(Number(it.unit_price) > 0)));
+  });
+  qs('total').textContent = money(items.reduce((a, x) => a + lineTotal(x), 0));
+}
+// Typing updates the line and both layouts (table and phone cards) without re-rendering, so focus is never lost.
+function bindInput(input, it, idx, key) {
+  input.dataset.item = idx; input.dataset.key = key;
+  if (key === 'unit_price' && it.price_missing) { input.placeholder = 'Enter price'; input.required = true; input.min = '0.01'; }
+  input.oninput = () => {
+    it[key] = input.value;
+    document.querySelectorAll('input[data-item="' + idx + '"][data-key="' + key + '"]').forEach((el) => { if (el !== input) el.value = input.value; });
+    recalc();
+  };
+}
 function addItem(seed) { items.push(Object.assign({item_type: 'service', description: '', detail: '', quantity: 1, unit_price: 0, discount_pct: 0}, seed)); render(); }
 
 function render() {
   const body = qs('itemRows'); body.innerHTML = '';
   const cards = qs('itemCards'); cards.innerHTML = '';
-  let total = 0;
   items.forEach((it, idx) => {
-    total += lineTotal(it);
     const tr = document.createElement('tr');
     const desc = document.createElement('td');
     const title = document.createElement('div'); title.className = 'fw-semibold'; title.textContent = it.description; desc.appendChild(title);
     if (it.detail) { const d = document.createElement('small'); d.className = 'text-muted'; d.textContent = it.detail; desc.appendChild(d); }
+    if (it.price_missing) { const p = document.createElement('div'); p.className = 'small text-warning'; p.textContent = 'Price not set: enter the price'; desc.appendChild(p); }
     tr.appendChild(desc);
-    tr.appendChild(field(it, 'quantity', '0.0001', 'any', false));
-    tr.appendChild(field(it, 'unit_price', '0', '0.01', !isAdmin));
-    tr.appendChild(field(it, 'discount_pct', '0', '0.01', false, 100));
-    const lt = document.createElement('td'); lt.className = 'text-end'; lt.textContent = money(lineTotal(it)); tr.appendChild(lt);
+    tr.appendChild(field(it, 'quantity', '0.0001', 'any', false, undefined, idx));
+    tr.appendChild(field(it, 'unit_price', '0', '0.01', !isAdmin && !it.price_missing, undefined, idx));
+    tr.appendChild(field(it, 'discount_pct', '0', '0.01', false, 100, idx));
+    const lt = document.createElement('td'); lt.className = 'text-end'; lt.dataset.lineTotal = idx; tr.appendChild(lt);
     const rm = document.createElement('td'); const b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-sm btn-outline-danger'; b.textContent = '✕'; b.setAttribute('aria-label', 'Remove line');
     b.onclick = () => { items.splice(idx, 1); render(); }; rm.appendChild(b); tr.appendChild(rm);
     body.appendChild(tr);
@@ -153,33 +170,32 @@ function render() {
     remove.onclick = () => { items.splice(idx, 1); render(); };
     head.appendChild(name); head.appendChild(remove); card.appendChild(head);
     if (it.detail) { const d = document.createElement('small'); d.className = 'text-muted d-block mb-2'; d.textContent = it.detail; card.appendChild(d); }
+    if (it.price_missing) { const p = document.createElement('div'); p.className = 'small text-warning mb-2'; p.textContent = 'Price not set: enter the price'; card.appendChild(p); }
     const grid = document.createElement('div');
     grid.style.display = 'grid'; grid.style.gridTemplateColumns = 'repeat(3, minmax(0, 1fr))'; grid.style.gap = '8px';
-    [['Qty', 'quantity', '0.0001', 'any', false, undefined], ['Price', 'unit_price', '0', '0.01', !isAdmin, undefined], ['Disc %', 'discount_pct', '0', '0.01', false, 100]].forEach(([label, key, min, step, ro, max]) => {
+    [['Qty', 'quantity', '0.0001', 'any', false, undefined], ['Price', 'unit_price', '0', '0.01', !isAdmin && !it.price_missing, undefined], ['Disc %', 'discount_pct', '0', '0.01', false, 100]].forEach(([label, key, min, step, ro, max]) => {
       const col = document.createElement('div'); col.style.minWidth = '0';
       const l = document.createElement('label'); l.className = 'form-label small mb-0'; l.textContent = label; col.appendChild(l);
       const input = document.createElement('input'); input.type = 'number'; input.className = 'form-control form-control-sm'; input.value = it[key]; input.min = min; input.step = step;
       if (max) input.max = max; if (ro) input.readOnly = true; input.setAttribute('aria-label', label);
       input.style.width = '100%'; input.style.minWidth = '0';
-      input.oninput = () => { it[key] = input.value; qs('total').textContent = money(items.reduce((a, x) => a + lineTotal(x), 0)); };
-      input.onchange = () => render();
+      bindInput(input, it, idx, key);
       col.appendChild(input); grid.appendChild(col);
     });
     card.appendChild(grid);
-    const lineAmount = document.createElement('div'); lineAmount.className = 'text-end small mt-1'; lineAmount.textContent = 'Line total ' + money(lineTotal(it));
+    const lineAmount = document.createElement('div'); lineAmount.className = 'text-end small mt-1'; lineAmount.dataset.lineTotal = idx; lineAmount.dataset.prefix = 'Line total ';
     card.appendChild(lineAmount);
     cards.appendChild(card);
   });
-  qs('total').textContent = money(total);
+  recalc();
 }
-function field(it, key, min, step, readonly, max) {
+function field(it, key, min, step, readonly, max, idx) {
   const td = document.createElement('td'); const input = document.createElement('input');
   input.type = 'number'; input.className = 'form-control form-control-sm'; input.value = it[key]; input.min = min; input.step = step;
   input.style.minWidth = '72px';
   if (max) input.max = max; if (readonly) input.readOnly = true;
   input.setAttribute('aria-label', key.replace('_', ' '));
-  input.oninput = () => { it[key] = input.value; qs('total').textContent = money(items.reduce((a, x) => a + lineTotal(x), 0)); };
-  input.onchange = () => render();
+  bindInput(input, it, idx, key);
   td.appendChild(input); return td;
 }
 
@@ -260,14 +276,29 @@ async function addTechnician() {
   qs('technicianSelect').value = result.id; qs('techName').value = '';
 }
 
+let productSearchSeq = 0;
 async function searchProducts(term) {
-  const box = qs('productResults'); box.innerHTML = '';
-  if (term.trim().length < 2) return;
+  const box = qs('productResults');
+  const seq = ++productSearchSeq;
+  if (term.trim().length < 2) { box.innerHTML = ''; return; }
   const rows = await getJSON('{{ url_for("job_cards.api_products") }}?q=' + encodeURIComponent(term));
+  if (seq !== productSearchSeq) return;  // a newer search has started; never show older results over it
+  box.innerHTML = '';
   rows.forEach((p) => {
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'list-group-item list-group-item-action';
-    b.textContent = [p.brand, p.tyre_size, p.name].filter(Boolean).join(' · ') + '  —  ' + money(p.selling_price);
-    b.onclick = () => { addItem({item_type: 'product', product_id: p.id, description: p.name || p.code, detail: [p.brand, p.tyre_size, p.pattern].filter(Boolean).join(' '), unit_price: Number(p.selling_price) || 0}); box.innerHTML = ''; qs('productSearch').value = ''; };
+    const priced = p.selling_price !== null && p.selling_price !== undefined;
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'list-group-item list-group-item-action product-result';
+    const top = document.createElement('div'); top.className = 'd-flex justify-content-between gap-2';
+    const name = document.createElement('span'); name.className = 'fw-semibold'; name.textContent = [p.name || p.code, p.brand].filter(Boolean).join(' · ');
+    const price = document.createElement('span'); price.className = priced ? 'fw-semibold' : 'text-warning'; price.textContent = priced ? 'R' + money(p.selling_price) : 'Price not set';
+    top.append(name, price);
+    const detail = document.createElement('div'); detail.className = 'small text-muted';
+    detail.textContent = [p.tyre_size, p.pattern].filter(Boolean).join(' · ');
+    const meta = document.createElement('div'); meta.className = 'small text-muted';
+    meta.textContent = [p.code ? 'SKU ' + p.code : '', 'Stock: ' + (Number(p.current_stock) || 0)].filter(Boolean).join(' · ');
+    b.append(top);
+    if (detail.textContent) b.append(detail);
+    b.append(meta);
+    b.onclick = () => { addItem({item_type: 'product', product_id: p.id, description: p.name || p.code, detail: [p.brand, p.tyre_size, p.pattern].filter(Boolean).join(' '), unit_price: priced ? Number(p.selling_price) : '', price_missing: !priced}); box.innerHTML = ''; qs('productSearch').value = ''; };
     box.appendChild(b);
   });
 }
@@ -301,6 +332,13 @@ if (existing) {
 
 qs('saveBtn').onclick = async () => {
   clearError();
+  const unpriced = items.findIndex((it) => it.price_missing && !(Number(it.unit_price) > 0));
+  if (unpriced >= 0) {
+    bail('Enter a price for ' + items[unpriced].description + ': it has no selling price.');
+    const input = [...document.querySelectorAll('input[data-item="' + unpriced + '"][data-key="unit_price"]')].find((el) => el.offsetParent !== null);
+    if (input) { input.classList.add('is-invalid'); input.focus(); }
+    return;
+  }
   const mode = editing ? 'existing' : customerMode();
   const payload = {
     vehicle_id: null, customer_id: null, new_customer: null, new_vehicle: null,

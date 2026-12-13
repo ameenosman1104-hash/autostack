@@ -144,10 +144,11 @@ def test_staff_cannot_change_price_through_the_ui(staff, client):
     assert "not authorised" in response.get_json()["error"]
 
 
-def test_product_api_hides_stock_levels_from_staff(staff, client):
+def test_product_api_shows_stock_like_pos_and_quotations(staff, client):
+    # Requirement change (job card search must show available stock, as the POS and quotations do).
     seed(staff)
     rows = client.get("/jobs/api/products?q=Touring").get_json()
-    assert rows and "current_stock" not in rows[0]
+    assert rows and rows[0]["current_stock"] == 5
     set_admin(staff, True)
     rows = client.get("/jobs/api/products?q=Touring").get_json()
     assert rows[0]["current_stock"] == 5

@@ -177,6 +177,15 @@ def _load_items(conn, raw_items, policy):
             description = product["name"] or product["code"]
             detail = " ".join(p for p in (product["brand"], product["tyre_size"], product["pattern"]) if p)
             product_id, service_id = product["id"], None
+            if product["selling_price"] is None:
+                # No selling price to protect: the price must be entered by hand and be above zero.
+                try:
+                    entered = float(raw.get("unit_price"))
+                except (TypeError, ValueError):
+                    entered = 0.0
+                if not 0 < entered <= 10_000_000:
+                    raise JobCardError(f"Enter a price for {description} on line {index}: it has no selling price")
+                base = entered
         elif kind == "service":
             service = conn.execute("SELECT id, name, description, default_price FROM services WHERE id=? AND is_active=1",
                                    (_int(raw.get("service_id"), index),)).fetchone()
