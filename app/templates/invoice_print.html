@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invoice {{ r.number }}</title>
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; background: #fff; color: #000; font-family: Arial, Helvetica, sans-serif; font-size: 10pt; }
+  .page { max-width: 190mm; margin: 12mm auto; padding: 0 6mm; }
+  .head { display: flex; justify-content: space-between; gap: 8mm; border-bottom: 1.5px solid #000; padding-bottom: 4mm; }
+  .shop h1 { font-size: 15pt; margin: 0 0 2mm; }
+  .shop div, .meta div { font-size: 9pt; }
+  .meta { text-align: right; }
+  .meta h2 { font-size: 18pt; margin: 0 0 2mm; letter-spacing: .5px; }
+  .logo { max-height: 18mm; max-width: 45mm; margin-bottom: 2mm; }
+  .to { margin: 6mm 0; }
+  table { width: 100%; border-collapse: collapse; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; }
+  th, td { padding: 2mm 1.5mm; border-bottom: .5px solid #666; vertical-align: top; }
+  th { border-bottom: 1.5px solid #000; text-align: left; font-size: 9pt; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  .small { font-size: 8pt; color: #222; }
+  .totals { width: 70mm; margin-left: auto; margin-top: 4mm; }
+  .totals div { display: flex; justify-content: space-between; padding: 1mm 0; }
+  .totals .grand { border-top: 1.5px solid #000; font-weight: bold; margin-top: 1mm; padding-top: 2mm; }
+  .notes { margin-top: 6mm; font-size: 9pt; white-space: pre-line; }
+  .status { margin-top: 4mm; font-weight: bold; }
+  .controls { text-align: center; margin: 6mm 0 0; }
+  .controls button, .controls a { font-size: 11pt; padding: 3mm 5mm; margin: 0 2mm; }
+  td.pos { color: #333; }
+  .footer-note { margin-top: 8mm; font-size: 8pt; color: #333; }
+  @page { size: A4; margin: 14mm 14mm 16mm; }
+  @media print {
+    body { font-size: 9.5pt; }
+    .page { margin: 0; padding: 0; max-width: none; }
+    .no-print { display: none !important; }
+    a { color: #000; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+{% set sym = shop.currency %}
+<div class="controls no-print">
+  <button type="button" onclick="window.print()">Print</button>
+  <a href="{{ url_for('pos.invoice_pdf', invoice_id=r.id) }}">Download PDF</a>
+</div>
+<div class="page">
+  <div class="head">
+    <div class="shop">
+      {% if shop.logo_path %}<img class="logo" src="{{ url_for('static', filename=shop.logo_path) }}" alt="">{% endif %}
+      <h1>{{ shop.name }}</h1>
+      {% if shop.address %}<div>{{ shop.address }}</div>{% endif %}
+      {% if shop.phone %}<div>Tel: {{ shop.phone }}</div>{% endif %}
+      {% if shop.email %}<div>{{ shop.email }}</div>{% endif %}
+    </div>
+    <div class="meta">
+      <h2>INVOICE</h2>
+      <div><strong>No:</strong> {{ r.number }}</div>
+      <div><strong>Date:</strong> {{ r.date }}</div>
+      {% if r.payment_method %}<div><strong>Payment:</strong> {{ r.payment_method }}</div>{% endif %}
+    </div>
+  </div>
+
+  <div class="to">
+    <div><strong>To:</strong> {{ r.customer_name or 'Cash customer' }}</div>
+    {% if r.customer_phone %}<div>{{ r.customer_phone }}</div>{% endif %}
+    {% if r.customer_email %}<div>{{ r.customer_email }}</div>{% endif %}
+  </div>
+
+  <table>
+    <thead>
+      <tr><th style="width:8mm">#</th><th>Description</th><th class="num" style="width:16mm">Qty</th><th class="num" style="width:28mm">Unit price</th><th class="num" style="width:30mm">Total</th></tr>
+    </thead>
+    <tbody>
+      {% for i in r.lines %}
+      <tr>
+        <td class="pos">{{ i.position }}</td>
+        <td>{{ i.description }}{% if i.detail or i.code %}<div class="small">{{ i.detail }}{% if i.detail and i.code %} · {% endif %}{% if i.code %}SKU {{ i.code }}{% endif %}</div>{% endif %}</td>
+        <td class="num">{{ '%g'|format(i.quantity) }}</td>
+        <td class="num">{{ sym }}{{ "{:,.2f}".format(i.unit_price) }}</td>
+        <td class="num">{{ sym }}{{ "{:,.2f}".format(i.total) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <div class="totals">
+    <div><span>Subtotal</span><span>{{ sym }}{{ "{:,.2f}".format(r.subtotal) }}</span></div>
+    {% if r.discount %}<div><span>Discount</span><span>-{{ sym }}{{ "{:,.2f}".format(r.discount) }}</span></div>{% endif %}
+    {% if r.tax %}<div><span>Tax</span><span>{{ sym }}{{ "{:,.2f}".format(r.tax) }}</span></div>{% endif %}
+    <div class="grand"><span>Total</span><span>{{ sym }}{{ "{:,.2f}".format(r.total) }}</span></div>
+    <div class="status"><span>{{ r.payment_label }}</span></div>
+    {% if r.balance is not none and r.balance > 0 %}<div><span>Balance owing</span><span>{{ sym }}{{ "{:,.2f}".format(r.balance) }}</span></div>{% endif %}
+  </div>
+
+  {% if r.notes %}<div class="notes"><strong>Notes</strong><br>{{ r.notes }}</div>{% endif %}
+  <div class="footer-note">Invoice {{ r.number }}. Thank you for your business.</div>
+</div>
+<script>
+  if (new URLSearchParams(location.search).get('autoprint') === '1') { window.addEventListener('load', () => window.print()); }
+</script>
+</body>
+</html>

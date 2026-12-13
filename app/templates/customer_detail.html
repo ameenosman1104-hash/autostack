@@ -106,7 +106,9 @@
           {% for inv in invoices %}
           <tr>
             <td class="fw-semibold">
-              <a href="#" class="text-decoration-none">{{ inv.invoice_number }}</a>
+              {% if inv.status == 'completed' %}
+              <a href="{{ url_for('pos.invoice_print', invoice_id=inv.id) }}" target="_blank" rel="noopener" class="text-decoration-none">{{ inv.invoice_number }}</a>
+              {% else %}{{ inv.invoice_number }}{% endif %}
             </td>
             <td class="small text-muted">{{ inv.sale_date[:10] if inv.sale_date else '—' }}</td>
             <td class="text-end">R {{ "%.2f"|format(inv.total) }}</td>

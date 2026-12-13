@@ -229,6 +229,21 @@ def detail(did):
                           freq_options=FREQ_OPTIONS)
 
 
+@debtors_bp.route("/<int:did>/statement")
+@login_required
+def statement(did):
+    """A4 statement: the saved debt, recorded payments and the outstanding balance."""
+    from ..services import print_documents as docs
+    from ..services import quotation_output as output
+    tid = current_user.tenant_id
+    data = docs.debtor_statement(tid, did)
+    if data is None:
+        flash("Debtor not found.", "danger")
+        return redirect(url_for("debtors.index"))
+    return render_template("debtor_statement.html", s=data, shop=output.shop_profile(tid),
+                           today=date.today().isoformat())
+
+
 @debtors_bp.route("/<int:did>/pause-reminders", methods=["POST"])
 @login_required
 def pause_reminders_endpoint(did):

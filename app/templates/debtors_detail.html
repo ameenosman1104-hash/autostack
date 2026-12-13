@@ -14,9 +14,9 @@
     <a href="{{ url_for('debtors.edit', did=debtor.id) }}" class="btn btn-outline-primary btn-sm">
       <i class="bi bi-pencil me-1"></i>Edit
     </a>
-    <button class="btn btn-outline-secondary btn-sm" onclick="printPage()">
-      <i class="bi bi-printer me-1"></i>Print
-    </button>
+    <a href="{{ url_for('debtors.statement', did=debtor.id) }}?autoprint=1" target="_blank" rel="noopener" class="btn btn-outline-secondary btn-sm">
+      <i class="bi bi-printer me-1"></i>Print statement
+    </a>
   </div>
 </div>
 

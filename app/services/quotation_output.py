@@ -82,8 +82,12 @@ def whatsapp_url(quotation, shop):
     return f"https://wa.me/{phone}?text={quote(text)}"
 
 
-def render_pdf(quotation, items, shop):
-    """Build an A4 PDF. Greyscale only so it prints cleanly on black-and-white printers."""
+def render_pdf(quotation, items, shop, title="QUOTATION", meta=None, show_discount=True, extra_totals=()):
+    """Build an A4 PDF. Greyscale only so it prints cleanly on black-and-white printers.
+
+    Quotations use the defaults. Invoices pass their own title and header lines, hide the per-line discount
+    column (invoice lines have none) and may add rows under the total, such as the payment status.
+    """
     buffer = BytesIO()
     styles = getSampleStyleSheet()
     body = ParagraphStyle("body", parent=styles["Normal"], fontSize=9, leading=11)
@@ -106,9 +110,10 @@ def render_pdf(quotation, items, shop):
         if line:
             header_left.append(Paragraph(line.replace("&", "&amp;").replace("<", "&lt;"), small))
     logo = logo_file(shop["logo_path"])
-    header_right = [Paragraph("<b>QUOTATION</b>", heading), Paragraph(f"No: {quotation['quotation_number']}", body),
-                    Paragraph(f"Date: {quotation['quote_date']}", body),
-                    Paragraph(f"Valid until: {quotation['expiry_date']}", body)]
+    if meta is None:
+        meta = [f"No: {quotation['quotation_number']}", f"Date: {quotation['quote_date']}",
+                f"Valid until: {quotation['expiry_date']}"]
+    header_right = [Paragraph(f"<b>{esc(title)}</b>", heading)] + [Paragraph(esc(line), body) for line in meta]
     left_cell = header_left
     if logo:
         left_cell = [Image(logo, width=32 * mm, height=18 * mm, kind="proportional")] + header_left
@@ -125,17 +130,25 @@ def render_pdf(quotation, items, shop):
 
     rows = [[Paragraph("<b>#</b>", cell), Paragraph("<b>Description</b>", cell), Paragraph("<b>Qty</b>", cell),
              Paragraph("<b>Unit price</b>", cell), Paragraph("<b>Disc %</b>", cell), Paragraph("<b>Total</b>", cell)]]
+    if not show_discount:
+        rows[0].pop(4)
     for item in items:
         description = item["description"].replace("&", "&amp;").replace("<", "&lt;")
         if item.get("detail"):
             description += "<br/><font size=7.5>" + item["detail"].replace("&", "&amp;").replace("<", "&lt;") + "</font>"
         qty = int(item["quantity"]) if float(item["quantity"]).is_integer() else item["quantity"]
-        rows.append([
+        row = [
             Paragraph(str(item["position"]), cell), Paragraph(description, cell), Paragraph(str(qty), cell),
             Paragraph(format_money(item["unit_price"], symbol), cell),
             Paragraph(f"{item['discount_pct']:g}", cell), Paragraph(format_money(item["line_total"], symbol), cell),
-        ])
-    table = Table(rows, colWidths=[9 * mm, frame_width * 0.42, 14 * mm, 26 * mm, 16 * mm, 28 * mm], repeatRows=1)
+        ]
+        if not show_discount:
+            row.pop(4)
+        rows.append(row)
+    widths = [9 * mm, frame_width * 0.42, 14 * mm, 26 * mm, 16 * mm, 28 * mm]
+    if not show_discount:
+        widths = [9 * mm, frame_width * 0.42 + 16 * mm, 14 * mm, 26 * mm, 28 * mm]
+    table = Table(rows, colWidths=widths, repeatRows=1)
     table.setStyle(TableStyle([
         ("LINEBELOW", (0, 0), (-1, 0), 0.8, colors.black),
         ("LINEBELOW", (0, 1), (-1, -1), 0.25, colors.HexColor("#999999")),
@@ -150,7 +163,7 @@ def render_pdf(quotation, items, shop):
         ["Subtotal", format_money(quotation["subtotal"], symbol)],
         ["Discount", "-" + format_money(quotation["discount_total"], symbol)],
         ["Total", format_money(quotation["total"], symbol)],
-    ], colWidths=[40 * mm, 35 * mm], hAlign="RIGHT")
+    ] + [list(r) for r in extra_totals], colWidths=[40 * mm, 35 * mm], hAlign="RIGHT")
     totals.setStyle(TableStyle([
         ("ALIGN", (1, 0), (1, -1), "RIGHT"),
         ("LINEABOVE", (0, 2), (-1, 2), 0.8, colors.black),
@@ -166,6 +179,6 @@ def render_pdf(quotation, items, shop):
 
     doc = SimpleDocTemplate(buffer, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm,
                             topMargin=15 * mm, bottomMargin=18 * mm,
-                            title=f"Quotation {quotation['quotation_number']}", author=shop["name"])
+                            title=f"{title.title()} {quotation['quotation_number']}", author=shop["name"])
     doc.build(story, onFirstPage=footer, onLaterPages=footer)
     return buffer.getvalue()

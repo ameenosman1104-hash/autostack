@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Receipt {{ r.number }}</title>
+  <style>
+    :root { color-scheme: light; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #000; background: #fff; margin: 0; }
+    .sheet { margin: 0 auto; padding: 8px; box-sizing: border-box; }
+    {% if fmt == 'a4' %}
+    @page { size: A4; margin: 15mm; }
+    .sheet { width: 180mm; font-size: 12pt; }
+    {% elif fmt == '58' %}
+    @page { size: 58mm 297mm; margin: 2mm; }
+    .sheet { width: 54mm; font-size: 9pt; padding: 0; }
+    {% else %}
+    @page { size: 80mm 297mm; margin: 3mm; }
+    .sheet { width: 72mm; font-size: 10.5pt; padding: 0; }
+    {% endif %}
+    h1 { font-size: 1.25em; margin: 0 0 2px; text-align: center; }
+    .center { text-align: center; }
+    .muted { color: #444; font-size: .9em; }
+    .rule { border-top: 1px dashed #000; margin: 6px 0; }
+    table { width: 100%; border-collapse: collapse; }
+    td, th { padding: 2px 0; vertical-align: top; text-align: left; }
+    td.num, th.num { text-align: right; white-space: nowrap; padding-left: .6em; }
+    td.num:first-child, th.num:first-child { padding-left: 0; }
+    .total td { font-weight: bold; font-size: 1.1em; }
+    .status { font-weight: bold; text-align: center; border: 1px solid #000; padding: 3px; margin: 6px 0; }
+    .no-print { margin: 12px auto; text-align: center; }
+    @media print { .no-print { display: none !important; } }
+  </style>
+</head>
+<body>
+<div class="no-print">
+  <button onclick="window.print()">Print</button>
+  <a href="javascript:window.close()">Close</a>
+  {% for key, label in labels.items() %}{% if key != fmt %}<a href="?format={{ key }}">{{ label }}</a> {% endif %}{% endfor %}
+  <span class="muted">{{ labels[fmt] }}</span>
+</div>
+<div class="sheet">
+  {% if shop.logo_path %}<div class="center"><img src="{{ url_for('static', filename=shop.logo_path) }}" alt="" style="max-width:60%;max-height:20mm"></div>{% endif %}
+  <h1>{{ shop.name }}</h1>
+  <div class="center muted">
+    {% if shop.address %}{{ shop.address }}<br>{% endif %}
+    {% if shop.phone %}Tel: {{ shop.phone }}<br>{% endif %}
+    {% if shop.email %}{{ shop.email }}{% endif %}
+  </div>
+  <div class="rule"></div>
+  <table>
+    <tr><td>Invoice</td><td class="num"><strong>{{ r.number }}</strong></td></tr>
+    <tr><td>Date</td><td class="num">{{ r.date }} {{ r.time }}</td></tr>
+    {% if r.customer_name %}
+    <tr><td>Customer</td><td class="num">{{ r.customer_name }}</td></tr>
+    {% endif %}
+    {% if r.customer_phone %}
+    <tr><td>Phone</td><td class="num">{{ r.customer_phone }}</td></tr>
+    {% endif %}
+  </table>
+  <div class="rule"></div>
+  <table>
+    <thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr></thead>
+    <tbody>
+    {% for it in r.lines %}
+      <tr>
+        <td>{{ it.description }}{% if it.detail %}<div class="muted">{{ it.detail }}</div>{% endif %}</td>
+        <td class="num">{{ '%g'|format(it.quantity) }}</td>
+        <td class="num">{{ "%.2f"|format(it.unit_price) }}</td>
+        <td class="num">{{ "%.2f"|format(it.total) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <div class="rule"></div>
+  <table>
+    <tr><td>Subtotal</td><td class="num">{{ "%.2f"|format(r.subtotal) }}</td></tr>
+    {% if r.discount and r.discount > 0 %}
+    <tr><td>Discount</td><td class="num">-{{ "%.2f"|format(r.discount) }}</td></tr>
+    {% endif %}
+    {% if r.tax and r.tax > 0 %}
+    <tr><td>Tax</td><td class="num">{{ "%.2f"|format(r.tax) }}</td></tr>
+    {% endif %}
+    <tr class="total"><td>Total</td><td class="num">{{ shop.currency }} {{ "%.2f"|format(r.total) }}</td></tr>
+  </table>
+  <div class="status">{{ r.payment_label }}{% if r.payment_method %} ({{ r.payment_method }}){% endif %}</div>
+  {% if r.balance is not none and r.balance > 0 %}<div class="center">Balance owing: {{ shop.currency }} {{ "%.2f"|format(r.balance) }}</div>{% endif %}
+  <div class="rule"></div>
+  <div class="center muted">Thank you for your business</div>
+</div>
+{% if fmt != 'a4' %}
+<script>
+  // A roll has no fixed length: make the printed page exactly as long as this receipt, so it prints as one strip.
+  window.addEventListener('load', () => {
+    const sheet = document.querySelector('.sheet');
+    const mm = sheet.getBoundingClientRect().height * 25.4 / 96 + {{ '4' if fmt == '58' else '6' }} + 2;
+    const style = document.createElement('style');
+    style.textContent = '@page { size: {{ fmt }}mm ' + Math.ceil(mm) + 'mm; margin: {{ '2' if fmt == '58' else '3' }}mm; }';
+    document.head.appendChild(style);
+  });
+</script>
+{% endif %}
+</body>
+</html>

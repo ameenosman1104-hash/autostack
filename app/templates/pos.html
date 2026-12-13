@@ -621,6 +621,12 @@
 
                 <button class="checkout-btn" id="completeBtn" disabled>Complete Sale</button>
                 <div id="statusMsg"></div>
+                <div id="receiptBar" class="receipt-bar" hidden></div>
+                <style>
+                    .receipt-bar { margin-top: 8px; padding: 10px; border: 1px solid #1f7a45; border-radius: 8px; background: #102a1a; }
+                    .receipt-bar[hidden] { display: none; }
+                    .receipt-bar a { display: inline-block; margin: 4px 6px 0 0; padding: 8px 10px; border-radius: 6px; background: #00c46a; color: #000; font-weight: 600; text-decoration: none; }
+                </style>
             </div>
         </div>
     </div>
@@ -880,6 +886,25 @@
 
         document.getElementById("discount").addEventListener("change", updateTotal);
 
+        // Print links for the sale just completed. They stay until the next sale. Printing creates nothing.
+        function showReceiptBar(invoiceId, invoiceNumber) {
+            const bar = document.getElementById('receiptBar');
+            bar.textContent = '';
+            const label = document.createElement('div');
+            label.textContent = 'Receipt ' + invoiceNumber;
+            bar.appendChild(label);
+            [['/pos/receipt/' + encodeURIComponent(invoiceId) + '?format=80', 'Print 80 mm receipt'],
+             ['/pos/receipt/' + encodeURIComponent(invoiceId) + '?format=58', 'Print 58 mm receipt'],
+             ['/pos/receipt/' + encodeURIComponent(invoiceId) + '?format=a4', 'Print A4 receipt'],
+             ['/pos/invoice/' + encodeURIComponent(invoiceId) + '?autoprint=1', 'A4 invoice'],
+             ['/pos/invoice/' + encodeURIComponent(invoiceId) + '/pdf', 'Invoice PDF']].forEach(([href, text]) => {
+                const a = document.createElement('a');
+                a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = text;
+                bar.appendChild(a);
+            });
+            bar.hidden = false;
+        }
+
         function showStatus(msg, type) {
             try {
                 const container = document.getElementById("statusMsg");
@@ -1013,6 +1038,7 @@
 
                 if (data.success) {
                     showStatus(`Sale completed! Invoice: ${data.invoice_number}`, "success");
+                    if (data.invoice_id) showReceiptBar(data.invoice_id, data.invoice_number);
                     idempotencyKey = generateUUID();  // the next sale gets its own key
                     basket.clear();
                     renderBasket();

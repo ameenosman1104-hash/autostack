@@ -19,6 +19,8 @@
       {% endif %}
       {% if h.invoice_number %}
       <span class="btn btn-success disabled">Invoiced: {{ h.invoice_number }}</span>
+      <a class="btn btn-outline-primary" href="{{ url_for('pos.invoice_print', invoice_id=h.invoice_id) }}?autoprint=1" target="_blank" rel="noopener">Print invoice</a>
+      <a class="btn btn-outline-primary" href="{{ url_for('pos.invoice_pdf', invoice_id=h.invoice_id) }}">Invoice PDF</a>
       {% elif h.status in ['ready', 'completed'] and can_convert %}
       <a class="btn btn-primary" href="{{ url_for('job_cards.index') }}{{ h.id }}/invoice">Convert to invoice</a>
       {% endif %}

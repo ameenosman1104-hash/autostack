@@ -1,6 +1,6 @@
 """Point of Sale (POS) routes for tyre shop cashier interface."""
 
-from flask import Blueprint, render_template, request, jsonify
+from flask import Blueprint, Response, abort, render_template, request, jsonify
 from flask_login import login_required, current_user
 import uuid
 
@@ -8,7 +8,9 @@ from ..tenant_db import (
     get_all_services,
     complete_sale
 )
+from ..services import print_documents as docs
 from ..services import product_search
+from ..services import quotation_output as output
 
 pos_bp = Blueprint("pos", __name__)
 
@@ -109,3 +111,52 @@ def complete_sale_route():
             "error": "Database error processing sale",
             "error_type": "system"
         }), 500
+
+
+# ── Printed documents (read-only: they create no sale, move no stock and change no money) ──
+
+def _invoice_or_404(invoice_id):
+    data = docs.invoice_document(current_user.tenant_id, invoice_id)
+    if data is None:
+        abort(404)  # unknown, not completed, or another shop's invoice (each shop has its own database)
+    return data
+
+
+@pos_bp.route("/receipt/<int:invoice_id>")
+@login_required
+def receipt_route(invoice_id):
+    """Receipt for a completed invoice: 80 mm (default), 58 mm or A4, printed through the browser."""
+    fmt = request.args.get("format", "80")
+    if fmt not in docs.RECEIPT_FORMATS:
+        fmt = "80"
+    return render_template("pos_receipt.html", r=_invoice_or_404(invoice_id),
+                           shop=output.shop_profile(current_user.tenant_id), fmt=fmt, labels=docs.RECEIPT_FORMATS)
+
+
+@pos_bp.route("/invoice/<int:invoice_id>")
+@login_required
+def invoice_print(invoice_id):
+    return render_template("invoice_print.html", r=_invoice_or_404(invoice_id),
+                           shop=output.shop_profile(current_user.tenant_id))
+
+
+@pos_bp.route("/invoice/<int:invoice_id>/pdf")
+@login_required
+def invoice_pdf(invoice_id):
+    r = _invoice_or_404(invoice_id)
+    shop = output.shop_profile(current_user.tenant_id)
+    header = {"quotation_number": r["number"], "customer_name": r["customer_name"] or "Cash customer",
+              "customer_phone": r["customer_phone"], "customer_email": r["customer_email"],
+              "subtotal": r["subtotal"], "discount_total": r["discount"], "total": r["total"], "notes": r["notes"]}
+    items = [{"position": l["position"], "description": l["description"],
+              "detail": " · ".join(p for p in (l["detail"], f"SKU {l['code']}" if l["code"] else "") if p),
+              "quantity": l["quantity"], "unit_price": l["unit_price"], "discount_pct": 0, "line_total": l["total"]}
+             for l in r["lines"]]
+    meta = [f"No: {r['number']}", f"Date: {r['date']}"] + ([f"Payment: {r['payment_method']}"] if r["payment_method"] else [])
+    extra = [["Status", r["payment_label"]]]
+    if r["balance"] is not None and r["balance"] > 0:
+        extra.append(["Balance owing", output.format_money(r["balance"], shop["currency"])])
+    pdf = output.render_pdf(header, items, shop, title="INVOICE", meta=meta, show_discount=False, extra_totals=extra)
+    filename = "".join(ch for ch in r["number"] if ch.isalnum() or ch in "-_") or "invoice"
+    return Response(pdf, mimetype="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"', "Cache-Control": "no-store"})
