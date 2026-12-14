@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, date
-from flask import Blueprint, render_template, request, redirect, url_for, flash, session
+from io import BytesIO
+from flask import Blueprint, render_template, request, redirect, url_for, flash, session, abort, jsonify, send_file
 from flask_login import login_required, current_user
 from ..tenant_db import (get_stats, get_low_stock_products, init_tenant_db, get_setting, save_setting,
                           count_overdue_debtors, count_partially_paid_debtors, get_conn, get_customer, get_all_products)
@@ -162,16 +163,61 @@ def index():
 @dashboard_bp.route("/carousel/save", methods=["POST"])
 @login_required
 def save_carousel():
+    # The editor is shown to administrators only; the server enforces the same rule.
+    if not current_user.is_admin:
+        abort(403)
+    from ..services.carousel_images import existing_ids, remove_unused
     tid = current_user.tenant_id
+    requested = {}
+    for i in range(1, 6):
+        raw = request.form.get(f"slide_image_{i}", "").strip()
+        requested[i] = int(raw) if raw.isdigit() else None
+    uploaded = existing_ids(tid, [v for v in requested.values() if v])
     slides = []
     for i in range(1, 6):  # support up to 5 slides
         url   = request.form.get(f"slide_url_{i}", "").strip()
         title = request.form.get(f"slide_title_{i}", "").strip()
         sub   = request.form.get(f"slide_sub_{i}", "").strip()
-        if url:
+        image_id = requested[i] if requested[i] in uploaded else None
+        if image_id:  # an uploaded image takes the place of an image URL
+            slides.append({"url": url_for("dashboard.carousel_image", image_id=image_id), "image_id": image_id,
+                           "title": title, "subtitle": sub})
+        elif url:
             slides.append({"url": url, "title": title, "subtitle": sub})
     if not slides:
         slides = DEFAULT_SLIDES
     save_setting(tid, "carousel_slides", json.dumps(slides))
+    remove_unused(tid, [s["image_id"] for s in slides if s.get("image_id")])
     flash("Carousel updated.", "success")
     return redirect(url_for("dashboard.index"))
+
+
+@dashboard_bp.route("/carousel/images", methods=["POST"])
+@login_required
+def upload_carousel_image():
+    """Upload one carousel image for the signed-in shop (administrators only). The slide uses it once saved."""
+    if not current_user.is_admin:
+        return jsonify({"error": "Only administrators can change the carousel."}), 403
+    from ..services.carousel_images import MAX_UPLOAD_BYTES, CarouselImageError, save_image
+    file = request.files.get("image")
+    if file is None or not file.filename:
+        return jsonify({"error": "Choose an image to upload."}), 400
+    data = file.stream.read(MAX_UPLOAD_BYTES + 1)
+    try:
+        saved = save_image(current_user.tenant_id, data, file.filename)
+    except CarouselImageError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({**saved, "url": url_for("dashboard.carousel_image", image_id=saved["id"])}), 201
+
+
+@dashboard_bp.route("/carousel/images/<int:image_id>", methods=["GET"])
+@login_required
+def carousel_image(image_id):
+    """A carousel image of the signed-in shop only; other shops' image ids are simply not found."""
+    from ..services.carousel_images import get_image
+    image = get_image(current_user.tenant_id, image_id)
+    if not image:
+        abort(404)
+    response = send_file(BytesIO(image["content"]), mimetype=image["mime"], max_age=0, conditional=False, etag=False)
+    response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return response

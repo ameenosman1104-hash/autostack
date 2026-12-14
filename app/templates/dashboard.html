@@ -32,16 +32,16 @@
       <span class="carousel-control-next-icon"></span>
     </button>
   </div>
-
-  <!-- Edit button — admin/impersonating admin only -->
-  {% if current_user.is_admin %}
-  <div style="background:var(--bg-secondary);padding:.5rem 1rem;border-top:1px solid var(--bg-tertiary);">
-    <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#carouselModal">
-      <i class="bi bi-images me-1"></i>Edit Carousel Images
-    </button>
-  </div>
-  {% endif %}
 </div>
+<!-- Edit button — admin/impersonating admin only. Kept outside the carousel block, which phones hide, so the
+     carousel can also be edited from a phone. -->
+{% if current_user.is_admin %}
+<div class="carousel-edit-bar mb-4">
+  <button class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#carouselModal">
+    <i class="bi bi-images me-1"></i>Edit Carousel Images
+  </button>
+</div>
+{% endif %}
 
 <!-- ── Page Title ───────────────────────────────────────────────────────────── -->
 <div>
@@ -298,51 +298,58 @@
         <h5 class="modal-title"><i class="bi bi-images me-2"></i>Edit Carousel Images</h5>
         <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
       </div>
-      <form method="POST" action="{{ url_for('dashboard.save_carousel') }}">
+      <form method="POST" action="{{ url_for('dashboard.save_carousel') }}" id="carousel-form" data-upload-url="{{ url_for('dashboard.upload_carousel_image') }}">
 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="modal-body">
           <p class="text-muted small mb-3">
-            Paste an image URL for each slide. Leave a URL blank to remove that slide.
-            You can use any public image link (Google Drive, Dropbox, your website, etc.)
+            Choose an image from your computer or phone (JPG, PNG or WEBP, up to 5 MB; large photos are compressed
+            automatically), or paste a public image link instead. Remove both to remove that slide.
           </p>
           {% for i in range(1, 6) %}
           {% set s = slides[i-1] if i <= slides|length else None %}
-          <div class="card mb-3" style="border:1px solid #E2E8F0;">
-            <div class="card-header py-2" style="background:var(--bg-secondary);font-size:.85rem;font-weight:600;color:#334155;">
+          <div class="card mb-3 carousel-slide-editor" data-slide="{{ i }}" style="border:1px solid var(--bg-tertiary);">
+            <div class="card-header py-2" style="background:var(--bg-secondary);font-size:.85rem;font-weight:600;">
               Slide {{ i }} {% if i > slides|length %}<span class="text-muted fw-normal">(optional)</span>{% endif %}
             </div>
             <div class="card-body py-3">
-              <div class="mb-2">
-                <label class="form-label fw-semibold" style="font-size:.82rem;">Image URL</label>
-                <input type="url" name="slide_url_{{ i }}" class="form-control form-control-sm"
-                       value="{{ s.url if s else '' }}"
+              <input type="hidden" name="slide_image_{{ i }}" class="slide-image-id" value="{{ s.image_id if s and s.image_id else '' }}">
+              <input type="file" class="slide-file d-none" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" aria-label="Image file for slide {{ i }}">
+              <div class="slide-image-row">
+                <div class="slide-preview">
+                  <img class="slide-preview-img" alt="Slide {{ i }} preview" {% if s %}src="{{ s.url }}"{% else %}hidden{% endif %}>
+                  <span class="slide-preview-empty" {% if s %}hidden{% endif %}><i class="bi bi-image"></i> No image</span>
+                </div>
+                <div class="slide-image-actions">
+                  <button type="button" class="btn btn-sm btn-outline-primary slide-choose"><i class="bi bi-upload me-1"></i><span>{% if s %}Replace Image{% else %}Choose File{% endif %}</span></button>
+                  <button type="button" class="btn btn-sm btn-outline-danger slide-remove" {% if not s %}hidden{% endif %}><i class="bi bi-trash me-1"></i>Remove Image</button>
+                  <div class="slide-status small" role="status" aria-live="polite"></div>
+                </div>
+              </div>
+              <div class="mb-2 mt-2">
+                <label class="form-label fw-semibold" style="font-size:.82rem;">Or image URL</label>
+                <input type="url" name="slide_url_{{ i }}" class="form-control form-control-sm slide-url"
+                       value="{{ s.url if s and not s.image_id else '' }}"
                        placeholder="https://example.com/image.jpg">
               </div>
               <div class="row g-2">
-                <div class="col-6">
+                <div class="col-12 col-sm-6">
                   <label class="form-label fw-semibold" style="font-size:.82rem;">Title</label>
                   <input type="text" name="slide_title_{{ i }}" class="form-control form-control-sm"
                          value="{{ s.title if s else '' }}" placeholder="e.g. Dunlop Zone">
                 </div>
-                <div class="col-6">
+                <div class="col-12 col-sm-6">
                   <label class="form-label fw-semibold" style="font-size:.82rem;">Subtitle / Caption</label>
                   <input type="text" name="slide_sub_{{ i }}" class="form-control form-control-sm"
                          value="{{ s.subtitle if s else '' }}" placeholder="e.g. Premium Tyre Solutions">
                 </div>
               </div>
-              {% if s %}
-              <div class="mt-2">
-                <img src="{{ s.url }}" style="height:70px;border-radius:6px;object-fit:cover;max-width:100%;"
-                     onerror="this.style.display='none'">
-              </div>
-              {% endif %}
             </div>
           </div>
           {% endfor %}
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-          <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg me-1"></i>Save Carousel</button>
+          <button type="submit" class="btn btn-primary" id="save-carousel"><i class="bi bi-check-lg me-1"></i>Save Carousel</button>
         </div>
       </form>
     </div>
@@ -350,7 +357,97 @@
 </div>
 {% endif %}
 
+<style>
+.carousel-edit-bar {background:var(--bg-secondary);padding:.5rem 1rem;border:1px solid var(--bg-tertiary);border-radius:0 0 12px 12px;margin-top:-1.5rem}
+@media (max-width:768px) {.carousel-edit-bar {margin-top:0;border-radius:12px}}  /* phones hide the carousel itself */
+.slide-image-row {display:flex;gap:.75rem;align-items:center;flex-wrap:wrap}
+.slide-preview {width:180px;height:72px;border-radius:6px;overflow:hidden;background:var(--bg-primary);border:1px solid var(--bg-tertiary);display:flex;align-items:center;justify-content:center;flex:0 0 auto}
+.slide-preview img {width:100%;height:100%;object-fit:cover}
+.slide-preview-empty {font-size:.8rem;color:var(--text-muted)}
+.slide-image-actions {display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;min-width:0;flex:1 1 220px}
+.slide-image-actions .btn {width:auto}
+.slide-status {flex-basis:100%;color:var(--text-muted)}
+.slide-status.is-error {color:#ff6b6b}
+.slide-status.is-ok {color:var(--accent-primary)}
+@media (max-width:576px) {
+  .slide-preview {width:100%;height:110px}
+  .slide-image-actions {width:100%}
+  .slide-image-actions .btn {flex:1 1 0}
+}
+</style>
 <script>
+// Carousel editor: choose an image (compressed in the browser when large), preview it, then upload it. The slide
+// uses it when the carousel is saved. The server validates and re-compresses every upload.
+(function(){
+  var form = document.getElementById('carousel-form');
+  if (!form) return;
+  var LIMIT = 5 * 1024 * 1024, MAX_W = 1920, MAX_H = 1080, TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+  var csrf = form.querySelector('input[name="csrf_token"]').value, saving = form.querySelector('#save-carousel');
+  var busy = 0;
+  function setBusy(change) {busy += change; saving.disabled = busy > 0;}
+  function okType(file) {return TYPES.indexOf(file.type) >= 0 || /\.(jpe?g|png|webp)$/i.test(file.name);}
+  function toBlob(canvas, type, quality) {return new Promise(function (done) {canvas.toBlob(done, type, quality);});}
+  async function compress(file) {
+    // Small images go as they are; large photos are resized and re-encoded before upload.
+    if (file.size <= 1.5 * 1024 * 1024 || typeof createImageBitmap !== 'function') return file;
+    var bitmap;
+    try {bitmap = await createImageBitmap(file, {imageOrientation: 'from-image'});} catch (e) {return file;}
+    var scale = Math.min(1, MAX_W / bitmap.width, MAX_H / bitmap.height);
+    var canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    var blob = await toBlob(canvas, 'image/webp', 0.85);
+    if (!blob || blob.type !== 'image/webp') blob = await toBlob(canvas, 'image/jpeg', 0.85);
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], file.name.replace(/\.[^.]+$/, '') + (blob.type === 'image/webp' ? '.webp' : '.jpg'), {type: blob.type});
+  }
+  form.querySelectorAll('.carousel-slide-editor').forEach(function (card) {
+    var id = card.querySelector('.slide-image-id'), fileInput = card.querySelector('.slide-file');
+    var img = card.querySelector('.slide-preview-img'), empty = card.querySelector('.slide-preview-empty');
+    var choose = card.querySelector('.slide-choose'), remove = card.querySelector('.slide-remove');
+    var url = card.querySelector('.slide-url'), status = card.querySelector('.slide-status');
+    function say(text, cls) {status.textContent = text; status.className = 'slide-status small' + (cls ? ' ' + cls : '');}
+    function show(src) {
+      img.hidden = !src; empty.hidden = !!src; remove.hidden = !src;
+      if (src) img.src = src; else img.removeAttribute('src');
+      choose.querySelector('span').textContent = src ? 'Replace Image' : 'Choose File';
+    }
+    img.addEventListener('error', function () {if (img.getAttribute('src')) say('This image could not be shown. Check the link or choose a file.', 'is-error');});
+    choose.addEventListener('click', function () {fileInput.click();});
+    remove.addEventListener('click', function () {id.value = ''; url.value = ''; fileInput.value = ''; show(null); say('Image removed. Save to apply.');});
+    url.addEventListener('input', function () {
+      // A link replaces an uploaded image for this slide.
+      id.value = ''; var value = url.value.trim();
+      show(/^https?:\/\//i.test(value) ? value : null); say('');
+    });
+    fileInput.addEventListener('change', async function () {
+      var file = fileInput.files[0]; fileInput.value = '';
+      if (!file) return;
+      if (!okType(file)) {say('Use a JPG, JPEG, PNG or WEBP image.', 'is-error'); return;}
+      var local = URL.createObjectURL(file);
+      show(local); setBusy(1); say('Preparing image…');
+      try {
+        var ready = await compress(file);
+        if (ready.size > LIMIT) throw new Error('The image is larger than 5 MB, even after compressing. Choose a smaller image.');
+        say('Uploading…');
+        var body = new FormData(); body.append('image', ready, ready.name);
+        var response = await fetch(form.dataset.uploadUrl, {method: 'POST', body: body, headers: {'X-CSRFToken': csrf}, credentials: 'same-origin'});
+        var result = await response.json().catch(function () {return {};});
+        if (!response.ok) throw new Error(result.error || 'Upload failed. Try again.');
+        id.value = result.id; url.value = '';
+        show(result.url); img.dataset.saved = result.url;
+        say('Image ready (' + Math.round(result.bytes / 1024) + ' KB). Save Carousel to apply.', 'is-ok');
+      } catch (error) {
+        show(id.value ? img.dataset.saved || null : (url.value.trim() || null));
+        say(error.message, 'is-error');
+      } finally {
+        URL.revokeObjectURL(local); setBusy(-1);
+      }
+    });
+    if (id.value) img.dataset.saved = img.getAttribute('src');
+  });
+})();
+
 // Force carousel to start and cycle every 4 seconds
 (function(){
   var el = document.getElementById('dashCarousel');
