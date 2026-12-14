@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, field_validator
 from app.tenant_db import get_conn
 from app.services.supplier_invoice_extraction import InvoiceExtraction, InvoiceLine, review_flags
+from app.services.supplier_invoice_vat import detect as detect_vat, vat_notices
 
 
 class ReviewError(Exception):
@@ -32,8 +33,13 @@ class ReviewLine(BaseModel):
     matched_product_id: StrictInt | None = Field(default=None, gt=0)
     # Only used when the invoice discount applies to selected items. None (older drafts) means not selected.
     discount_applies: StrictBool | None = None
+    # VAT detail (see supplier_invoice_vat). None on drafts saved before VAT detail existed: no extra checks apply.
+    vat_rate: Decimal | None = Field(default=None, ge=0, le=100, decimal_places=2)
+    vat_rate_source: Literal["invoice", "detected", "default", "manual"] | None = None
+    vat_source: Literal["invoice", "calculated", "manual"] | None = None
+    vat_treatment: Literal["standard", "zero_rated", "exempt"] | None = None
 
-    @field_validator("quantity", "unit_cost", "line_total", "vat", mode="before")
+    @field_validator("quantity", "unit_cost", "line_total", "vat", "vat_rate", mode="before")
     @classmethod
     def numeric_input(cls, value):
         if isinstance(value, bool):
@@ -66,10 +72,18 @@ class ReviewDraft(BaseModel):
     # What the discount applies to: the entire invoice, stock products only, or lines marked discount_applies.
     # Required whenever there is a discount; never assumed.
     discount_scope: Literal["invoice", "stock", "selected"] | None = None
+    discount_vat_source: Literal["calculated", "manual"] | None = None
     line_totals_include_vat: StrictBool | None = None
+    line_totals_include_vat_source: Literal["invoice", "detected", "manual"] | None = None
+    # Default VAT % for the invoice, and False when the supplier charges no VAT at all.
+    default_vat_rate: Decimal | None = Field(default=None, ge=0, le=100, decimal_places=2)
+    default_vat_rate_source: Literal["invoice", "detected", "manual"] | None = None
+    supplier_charges_vat: StrictBool | None = None
+    # The user checked VAT the scan could not read directly (see needs_vat_confirmation). Cleared on VAT edits.
+    vat_confirmed: StrictBool | None = None
     items: list[ReviewLine] = Field(max_length=200)
 
-    @field_validator("subtotal", "vat", "invoice_total", "discount", "discount_vat", mode="before")
+    @field_validator("subtotal", "vat", "invoice_total", "discount", "discount_vat", "default_vat_rate", mode="before")
     @classmethod
     def numeric_input(cls, value):
         return ReviewLine.numeric_input(value)
@@ -137,7 +151,8 @@ def _initial(invoice):
     draft["items"] = [{**{key: item.get(key) for key in ReviewLine.model_fields
                            if key not in {"match_type", "matched_product_id"}},
                        "match_type": "unresolved", "matched_product_id": None} for item in source.get("items", [])]
-    return draft
+    # VAT detection uses only the stored extraction: no additional AI call.
+    return detect_vat(draft, source)
 
 
 def _context(conn, invoice, draft):
@@ -160,6 +175,7 @@ def _context(conn, invoice, draft):
         notices = [flag for flag in notices if not flag.endswith(".uncertain")]
     except ValidationError:
         notices.append("Some extracted values need correction before saving.")
+    notices.extend(vat_notices(draft))
     duplicates = []
     for row in conn.execute("""SELECT i.id, i.supplier_name, i.invoice_number, r.draft_json FROM supplier_invoices i
         LEFT JOIN supplier_invoice_reviews r ON r.supplier_invoice_id=i.id WHERE i.id != ?""", (invoice["id"],)):

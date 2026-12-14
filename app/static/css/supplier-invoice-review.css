@@ -8,7 +8,7 @@
 .ir-draft.ir-unsaved {background:var(--ir-warn-bg);color:var(--ir-warn)}
 .ir-safety {font-size:.8rem;color:var(--text-muted);margin:0 0 .6rem}
 .ir-safety i {color:var(--ir-ok)}
-.ir-meta {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) minmax(0,1.1fr);gap:.5rem;background:var(--bg-secondary);border:1px solid var(--ir-line);border-radius:10px;padding:.55rem .7rem;margin-bottom:.6rem}
+.ir-meta {display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,1.1fr) minmax(0,1fr) minmax(0,1.1fr) minmax(0,1.35fr);gap:.5rem;background:var(--bg-secondary);border:1px solid var(--ir-line);border-radius:10px;padding:.55rem .7rem;margin-bottom:.6rem}
 .ir-meta label, .ir-fields label, .ir-matcher label {display:flex;flex-direction:column;gap:.15rem;font-size:.72rem;color:var(--text-muted);min-width:0}
 .ir-hint {font-size:.68rem;color:var(--text-muted);font-weight:400}
 .ir-body {display:block}
@@ -139,3 +139,41 @@ button.ir-chip {cursor:pointer}
   .ir-disc {min-height:2.25rem;padding-right:.5rem}
   .ir-total-row.ir-scope-row {grid-template-columns:1fr;gap:.3rem}
 }
+
+/* VAT: source labels distinguish automatic values (blue) from user edits (amber) */
+.ir-src {display:inline-block;font-size:.66rem;font-weight:600;line-height:1.2;padding:.05rem .35rem;border-radius:999px;vertical-align:middle}
+.ir-src:empty {display:none}
+.ir-src.is-auto, .ir-tag-vat.is-auto {color:var(--ir-new);background:var(--ir-new-bg, rgba(124,180,255,.12))}
+.ir-src.is-manual, .ir-tag-vat.is-manual {color:var(--ir-warn);background:var(--ir-warn-bg, rgba(251,191,36,.12))}
+.ir-tag-vat {font-size:.7rem;font-weight:600;padding:0 .35rem;border-radius:999px}
+.ir-vat-default {display:flex;flex-direction:column;gap:.15rem;min-width:0}
+.ir-vat-default > label {font-size:.72rem;color:var(--text-muted)}
+.ir-vat-default-row {display:flex;gap:.35rem}
+.ir-vat-default-row input {min-width:0;flex:1 1 4rem;text-align:right}
+.ir-vat-default-row .btn {white-space:nowrap;flex:0 0 auto}
+.ir-vat {grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.45rem;margin:0;padding:.5rem .6rem .4rem;border:1px solid var(--ir-line);border-radius:.5rem}
+.ir-vat legend {float:none;width:auto;font-size:.72rem;font-weight:600;color:var(--text-secondary,#cfcfcf);padding:0 .3rem;margin:0}
+.ir-vat label {display:flex;flex-direction:column;gap:.15rem;font-size:.72rem;color:var(--text-muted);min-width:0}
+.ir-vat input[type=number] {text-align:right}
+.ir-vat-note {grid-column:1/-1;margin:0;color:var(--text-muted)}
+.ir-vat-note .btn-link {color:var(--accent-primary,#00ff64);font-size:inherit;vertical-align:baseline}
+.ir-calc {display:block;font-size:.68rem;font-weight:400;color:var(--text-muted)}
+.ir-calc.is-ok {color:var(--ir-ok)} .ir-calc.is-bad {color:var(--ir-bad)}
+@media (max-width:1100px) {.ir-meta {grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:760px) {.ir-meta {grid-template-columns:1fr 1fr} .ir-vat-default {grid-column:1/-1} .ir-vat {grid-template-columns:1fr 1fr} .ir-vat label:first-of-type {grid-column:1/-1}}
+.ir-lbl {display:flex;align-items:center;gap:.35rem;min-height:1.05rem;white-space:nowrap;overflow:hidden}
+.ir-vat .form-select, .ir-vat .form-control {height:2rem;min-height:2rem;font-size:.84rem;padding-top:.2rem;padding-bottom:.2rem}
+@media (max-width:760px) {.ir-vat .form-select, .ir-vat .form-control {height:2.3rem;font-size:1rem}}
+/* The app's phone styles give buttons display:block and full width; keep hidden things hidden and this row in one line. */
+.invoice-review [hidden] {display:none!important}
+.ir-vat-default-row input.form-control {flex:1 1 auto;width:auto!important;min-width:4.5rem}
+.ir-vat-default-row .btn {flex:0 0 auto;width:auto!important}
+/* VAT status: one line when everything was read and adds up; reasons and a tick box when the user must check */
+.ir-vat-status {border-radius:.45rem;padding:.4rem .55rem;margin-bottom:.45rem;font-size:.8rem;border:1px solid transparent}
+.ir-vat-status.is-ok {color:var(--ir-ok);background:var(--ir-ok-bg);border-color:rgba(74,222,128,.35)}
+.ir-vat-status.is-warn {color:var(--ir-warn);background:var(--ir-warn-bg);border-color:rgba(251,191,36,.45)}
+.ir-vat-status.is-bad {color:var(--ir-bad);background:rgba(248,113,113,.1);border-color:rgba(248,113,113,.4)}
+.ir-vat-reasons {padding-left:1.1rem;margin-top:.25rem;color:var(--text-primary,#e6e6e6)}
+.ir-vat-reasons:empty {display:none}
+.ir-vat-confirm {display:flex;align-items:center;gap:.4rem;font-weight:600;color:var(--text-primary,#e6e6e6);cursor:pointer;min-height:1.8rem}
+.ir-vat-confirm input[type="checkbox"] {width:1.1rem!important;height:1.1rem!important;min-height:0!important;margin:0;flex:0 0 auto}

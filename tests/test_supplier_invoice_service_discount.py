@@ -217,9 +217,11 @@ def test_drafts_saved_before_discounts_still_confirm_with_the_same_fingerprint(a
     # The fingerprint is computed exactly as before discounts existed (no discount keys in the hashed draft).
     from app.services.supplier_invoice_review import ReviewDraft
     dumped = ReviewDraft.model_validate(old).model_dump(mode="json")
-    assert dumped.pop("discount") is None and dumped.pop("discount_vat") is None and dumped.pop("discount_scope") is None
+    from app.services.supplier_invoice_confirmation import LATER_DRAFT_FIELDS, LATER_LINE_FIELDS
+    assert {"discount", "discount_vat", "discount_scope", "default_vat_rate", "supplier_charges_vat"} <= set(LATER_DRAFT_FIELDS)
+    assert all(dumped.pop(key) is None for key in LATER_DRAFT_FIELDS)
     for item in dumped["items"]:
-        assert item.pop("discount_applies") is None
+        assert all(item.pop(key) is None for key in LATER_LINE_FIELDS)
     # What is hashed is exactly the field set drafts had before this change.
     assert set(dumped) == {"version", "supplier_name", "invoice_number", "invoice_date", "subtotal", "vat",
                            "invoice_total", "line_totals_include_vat", "items"}

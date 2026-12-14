@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app.tenant_db import get_conn
 from app.services.supplier_invoice_review import ReviewDraft, ReviewError, _invoice, normalized
+from app.services.supplier_invoice_vat import line_vat_problem, needs_vat_confirmation
 
 
 def _serializer():
@@ -22,6 +23,13 @@ def _digest(value):
 
 
 CENT, COST_PLACES = Decimal("0.01"), Decimal("0.0001")
+LATER_DRAFT_FIELDS = ("discount", "discount_vat", "discount_scope", "discount_vat_source", "line_totals_include_vat_source",
+                      "default_vat_rate", "default_vat_rate_source", "supplier_charges_vat", "vat_confirmed")
+LATER_LINE_FIELDS = ("discount_applies", "vat_rate", "vat_rate_source", "vat_source", "vat_treatment")
+
+
+def _rate(item):
+    return None if item.vat_rate is None else f"{item.vat_rate.normalize():f}"
 DISCOUNT_SCOPES = {"invoice": "Entire invoice", "stock": "Stock products only", "selected": "Selected invoice items only"}
 
 
@@ -108,11 +116,17 @@ def _prepare(conn, invoice_id):
     discount_vat = draft.discount_vat or Decimal(0)
     if abs(draft.subtotal + draft.vat - draft.invoice_total) > tolerance:
         raise ReviewError("Subtotal plus VAT must equal the invoice total")
+    if draft.supplier_charges_vat is False and (draft.vat != 0 or discount_vat != 0 or any(i.vat for i in draft.items)):
+        raise ReviewError("This invoice is marked as charging no VAT, so the invoice VAT, line VAT and VAT on the "
+                          "discount must all be 0")
     lines, identities, new_codes = [], [], set()
     net_sum = vat_sum = Decimal(0)
     for index, item in enumerate(draft.items):
         if not item.product_description or any(v is None for v in (item.quantity, item.unit_cost, item.line_total, item.vat)):
             raise ReviewError(f"Line {index+1}: description, quantity, unit cost, line total and VAT are required")
+        problem = line_vat_problem(item.model_dump(mode="json"), draft.line_totals_include_vat)
+        if problem:
+            raise ReviewError(f"Line {index+1}: {problem}")
         net = item.line_total - item.vat if draft.line_totals_include_vat else item.line_total
         if net < 0 or abs(item.quantity * item.unit_cost - net) > tolerance:
             raise ReviewError(f"Line {index+1}: quantity times unit cost must equal the line total excluding VAT")
@@ -144,6 +158,7 @@ def _prepare(conn, invoice_id):
                           "product_id": None, "new": False, "service": True,
                           "quantity": str(item.quantity), "unit_cost": str(item.unit_cost),
                           "line_total": str(item.line_total), "vat": str(item.vat), "net": str(net),
+                          "vat_rate": _rate(item), "vat_source": item.vat_source, "vat_treatment": item.vat_treatment,
                           "current_stock": None, "projected_stock": None})
             continue
         else:
@@ -153,6 +168,7 @@ def _prepare(conn, invoice_id):
                       "product_id": product["id"] if product else None, "new": product is None, "service": False, "net": str(net),
                       "quantity": str(item.quantity), "unit_cost": str(item.unit_cost),
                       "line_total": str(item.line_total), "vat": str(item.vat),
+                      "vat_rate": _rate(item), "vat_source": item.vat_source, "vat_treatment": item.vat_treatment,
                       "current_stock": str(current), "projected_stock": str(current + item.quantity)})
     if discount > net_sum:
         raise ReviewError("The discount is larger than the invoice lines")
@@ -161,6 +177,9 @@ def _prepare(conn, invoice_id):
     if abs(net_sum-discount-draft.subtotal)>tolerance or abs(vat_sum-discount_vat-draft.vat)>tolerance:
         raise ReviewError("Line totals less any discount, and line VAT less any VAT on the discount, must "
                           "reconcile with the invoice subtotal and VAT")
+    unconfirmed = needs_vat_confirmation(draft.model_dump(mode="json"))
+    if unconfirmed and draft.vat_confirmed is not True:
+        raise ReviewError("Check the VAT against the invoice and tick \"VAT checked\" on the review screen: " + " ".join(unconfirmed))
     if not any(not line["service"] for line in lines):
         raise ReviewError("This invoice has no stock lines. Nothing would be added to stock.")
     allocate_discount(draft, lines, discount, discount_vat)
@@ -181,12 +200,15 @@ def _prepare(conn, invoice_id):
         if normalized(other["supplier_name"])+":"+normalized(other["invoice_number"]) == identity:
             raise ReviewError("This supplier invoice has already been processed", 409)
     dumped = draft.model_dump(mode="json")
-    # Keep fingerprints of drafts that do not use discounts identical to those computed before discounts existed.
-    if draft.discount is None and draft.discount_vat is None and draft.discount_scope is None:
-        dumped.pop("discount"); dumped.pop("discount_vat"); dumped.pop("discount_scope")
+    # Fields added after the original draft format are left out while unset, so drafts that do not use them keep
+    # the fingerprint they had before those fields existed.
+    for key in LATER_DRAFT_FIELDS:
+        if dumped.get(key) is None:
+            dumped.pop(key, None)
     for item in dumped["items"]:
-        if item.get("discount_applies") is None:
-            item.pop("discount_applies", None)
+        for key in LATER_LINE_FIELDS:
+            if item.get(key) is None:
+                item.pop(key, None)
     fingerprint = _digest({"draft": dumped, "products": identities})
     return draft, lines, identity, fingerprint
 

@@ -28,6 +28,7 @@
     const qty = amount(item.quantity), cost = amount(item.unit_cost), net = netOf(item);
     if (qty === null || cost === null || amount(item.line_total) === null || amount(item.vat) === null) issues.push('Missing quantity, unit cost, line total or line VAT.');
     if (!item.product_description) issues.push('Missing description.');
+    const vatIssue = vatProblem(item); if (vatIssue) issues.push(vatIssue);
     if (qty !== null && qty <= 0) issues.push('Quantity must be more than zero.');
     if (cost !== null && cost < 0) issues.push('Unit cost cannot be negative.');
     if (state.draft.line_totals_include_vat === null || state.draft.line_totals_include_vat === undefined) {
@@ -86,6 +87,88 @@
   }
   const fmtCost = value => Number(value).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 4});
 
+  // ── VAT (mirrors app/services/supplier_invoice_vat.py; the server re-checks everything) ──
+  const round2 = value => Math.round(value * 100 + 1e-7) / 100;
+  const SOURCES = {invoice: 'From invoice', detected: 'Detected', calculated: 'Calculated', default: 'Default %', manual: 'Edited'};
+  const zeroType = item => item.vat_treatment === 'zero_rated' || item.vat_treatment === 'exempt';
+  const basisKnown = () => state.draft.line_totals_include_vat === true || state.draft.line_totals_include_vat === false;
+  function vatFromRate(lineTotal, rate) {
+    const total = amount(lineTotal), r = amount(rate);
+    if (total === null || r === null || !basisKnown()) return null;
+    return round2(includeVat() ? total * r / (100 + r) : total * r / 100);
+  }
+  // Recalculate a line's VAT from its rate. Edited amounts are never replaced; printed amounts only when the
+  // rate itself is changed (force).
+  function recalc(item, force) {
+    if (item.vat_source === 'manual') return;
+    if (!force && item.vat_source !== 'calculated') return;
+    const value = vatFromRate(item.line_total, item.vat_rate);
+    if (value === null) return;
+    item.vat = value.toFixed(2); item.vat_source = 'calculated';
+  }
+  function vatProblem(item) {
+    const rate = amount(item.vat_rate), vat = amount(item.vat);
+    if (zeroType(item) && ((vat || 0) !== 0 || (rate || 0) !== 0)) return `${item.vat_treatment === 'exempt' ? 'Exempt' : 'Zero-rated'} items have no VAT; set the VAT % and VAT amount to 0.`;
+    if (rate === null || vat === null || item.vat_source === 'manual') return null;
+    const expected = vatFromRate(item.line_total, rate);
+    const tolerance = Math.max(0.02, (amount(item.quantity) || 0) * 0.005);
+    if (expected !== null && Math.abs(expected - vat) > tolerance + 1e-9) return `Line VAT ${fmt(vat)} does not match ${rate}% of the line total (${fmt(expected)}).`;
+    return null;
+  }
+  function sourceTag(el, source) {
+    el.textContent = source ? SOURCES[source] || '' : '';
+    el.className = el.className.replace(/\s*is-(auto|manual)/g, '') + (source ? (source === 'manual' ? ' is-manual' : ' is-auto') : '');
+  }
+  // Mirrors needs_vat_confirmation on the server, which decides whether confirmation may proceed.
+  function vatReasons() {
+    const draft = state.draft, reasons = [];
+    if (draft.line_totals_include_vat_source === 'detected') {
+      reasons.push(draft.supplier_charges_vat === false ? 'The invoice does not say that no VAT is charged; this was worked out from its totals.'
+        : `Prices were worked out as ${includeVat() ? 'including' : 'excluding'} VAT from the invoice totals.`);
+    }
+    const calculated = draft.supplier_charges_vat === false ? [] : draft.items.map((item, i) => item.vat_source === 'calculated' ? String(i + 1) : null).filter(Boolean);
+    if (calculated.length) reasons.push(`${calculated.length === 1 ? 'Line' : 'Lines'} ${calculated.join(', ')}: VAT was not printed and was calculated from the VAT %.`);
+    draft.items.forEach((item, i) => {
+      const rate = amount(item.vat_rate);
+      if (item.vat_rate_source === 'detected' && rate !== null && Math.abs(rate * 2 - Math.round(rate * 2)) > 0.02) reasons.push(`Line ${i + 1}: the printed VAT works out to ${rate}%, which is unusual.`);
+    });
+    return reasons;
+  }
+  // Any change to VAT figures means the user has to look again.
+  const vatTouched = () => {if (state.draft.vat_confirmed) state.draft.vat_confirmed = null;};
+  function renderVatStatus(vatOk) {
+    const box = $('vat-status'), reasons = vatReasons(), draft = state.draft;
+    const list = box.querySelector('.ir-vat-reasons'); list.replaceChildren(...reasons.map(text => node('li', '', text)));
+    const confirm = box.querySelector('.ir-vat-confirm');
+    confirm.hidden = !reasons.length; $('vat_confirmed').checked = draft.vat_confirmed === true;
+    const basis = draft.supplier_charges_vat === false ? 'No VAT charged' : !basisKnown() ? 'VAT basis not set' : includeVat() ? 'Prices include VAT' : 'Prices exclude VAT';
+    const rate = amount(draft.default_vat_rate);
+    const summary = basis + (draft.supplier_charges_vat !== false && rate !== null ? ` · ${rate}% default` : '');
+    let status;
+    if (!vatOk) status = ['is-bad', `${summary}. The VAT does not add up yet; see the checks below.`];
+    else if (reasons.length && draft.vat_confirmed !== true) status = ['is-warn', `${summary}. Please check the VAT against the invoice:`];
+    else status = ['is-ok', `${summary}. ${reasons.length ? 'VAT checked by you.' : 'VAT read from the invoice and it adds up.'}`];
+    box.className = 'ir-vat-status ' + status[0];
+    box.querySelector('.ir-vat-status-text').textContent = status[1];
+  }
+  function syncInput(input, value) {if (document.activeElement !== input) input.value = value ?? '';}
+
+  function lineFieldChanged(item, key) {
+    if (['vat', 'vat_rate', 'vat_treatment', 'line_total'].includes(key)) vatTouched();
+    if (key === 'vat') item.vat_source = item.vat === null ? null : 'manual';
+    if (key === 'vat_rate') {
+      item.vat_rate_source = item.vat_rate === null ? null : 'manual';
+      if (amount(item.vat_rate) > 0 && zeroType(item)) item.vat_treatment = 'standard';
+      recalc(item, true);
+    }
+    if (key === 'vat_treatment' && zeroType(item)) {
+      Object.assign(item, {vat_rate: '0', vat_rate_source: 'manual'});
+      if (item.vat_source === 'manual') item.vat_source = 'calculated';
+      recalc(item, true);
+    }
+    if (key === 'line_total') recalc(item, false);
+  }
+
   function projected() {
     const grouped = new Map();
     state.draft.items.forEach(item => {
@@ -103,6 +186,15 @@
     if (parts) sub.append(node('span', '', parts));
     if (item.product_code) sub.append(node('span', 'ir-code', item.product_code));
     if (meta.uncertain) sub.append(node('span', 'ir-tag-warn', 'Check AI reading'));
+    // VAT tags appear only when a line differs from the invoice default, so normal rows stay compact.
+    const rate = amount(item.vat_rate), def = amount(state.draft.default_vat_rate);
+    let vatTag = null;
+    if (item.vat_treatment === 'zero_rated') vatTag = ['Zero-rated', item.vat_rate_source === 'manual'];
+    else if (item.vat_treatment === 'exempt') vatTag = ['Exempt', item.vat_rate_source === 'manual'];
+    else if (item.vat_source === 'manual') vatTag = ['VAT edited', true];
+    else if (rate !== null && def !== null && rate !== def) vatTag = [`VAT ${rate}%`, item.vat_rate_source === 'manual'];
+    else if (item.vat_source === 'calculated') vatTag = ['VAT calculated', false];
+    if (vatTag) sub.append(node('span', 'ir-tag-vat ' + (vatTag[1] ? 'is-manual' : 'is-auto'), vatTag[0]));
 
     const issues = lineIssues(item);
     row.querySelector('.line-check').textContent = issues.join(' ');
@@ -149,6 +241,15 @@
     disc.hidden = state.draft.discount_scope !== 'selected';
     disc.querySelector('input').checked = item.discount_applies === true;
     row.querySelector('.ir-disc-info').textContent = discounted && mine.eligible && final !== null ? `Discount -${fmt(mine.share)} · final unit cost ${fmtCost(final)}` : '';
+    ['vat', 'vat_rate', 'vat_treatment'].forEach(key => syncInput(detail.querySelector(`[data-field="${key}"]`), item[key]));
+    sourceTag(detail.querySelector('.vat-rate-source'), item.vat_rate_source);
+    sourceTag(detail.querySelector('.vat-source'), item.vat_source);
+    const expectedVat = vatFromRate(item.line_total, item.vat_rate), note = detail.querySelector('.vat-note');
+    const edited = item.vat_source === 'manual' && expectedVat !== null && Math.abs(expectedVat - (amount(item.vat) || 0)) > 0.005;
+    note.textContent = edited ? `Edited amount. At ${amount(item.vat_rate)}% it would be ${fmt(expectedVat)}.`
+      : item.vat_source === 'calculated' ? `Calculated at ${amount(item.vat_rate)}% ${includeVat() ? 'from the VAT-inclusive total' : 'of the line total'}.`
+      : item.vat_rate === null || item.vat_rate === undefined ? 'No VAT % set for this line.' : '';
+    detail.querySelector('.use-calculated-vat').hidden = !edited;
     detail.querySelector('.ir-new-note').hidden = item.match_type !== 'new';
     detail.querySelector('.ir-service-note').hidden = item.match_type !== 'service';
     detail.querySelector('.line-source-warnings').textContent = (meta.source_warnings || []).join(' ');
@@ -203,6 +304,18 @@
       add(near(after, vat), near(after, vat) ? `Line VAT${less(discountVat, 'VAT on discount')} equals the invoice VAT (${fmt(vat)}).`
         : `Line VAT adds up to ${fmt(sum)}${less(discountVat, 'VAT on discount')} = ${fmt(after)}, but the invoice VAT is ${fmt(vat)}.`);
     }
+    // Calculated figures beside the printed ones; the printed figures are what everything is checked against.
+    const calc = (id, value, printed) => {
+      const el = $(id);
+      el.textContent = value === null ? '' : 'Calculated ' + fmt(value);
+      el.className = 'ir-calc' + (value === null || printed === null ? '' : near(value, printed) ? ' is-ok' : ' is-bad');
+    };
+    const calcSub = nets.some(v => v === null) ? null : nets.reduce((a, b) => a + b, 0) - (discount || 0);
+    const calcVat = vats.some(v => v === null) ? null : vats.reduce((a, b) => a + b, 0) - (discountVat || 0);
+    calc('calc-subtotal', calcSub, subtotal); calc('calc-vat', calcVat, vat);
+    calc('calc-total', calcSub === null || calcVat === null ? null : calcSub + calcVat, total);
+    renderVatStatus(basisKnown() && calcVat !== null && vat !== null && near(calcVat, vat) && !state.draft.items.some(vatProblem));
+    if (state.draft.supplier_charges_vat === false && (vat || vats.some(v => v) || discountVat)) add(false, 'No VAT is charged on this invoice, but some VAT amounts are not 0.');
     if (subtotal === null || vat === null || total === null) add(null, 'Subtotal, VAT and total: some values are missing.');
     else add(near(subtotal + vat, total), near(subtotal + vat, total) ? `Subtotal plus VAT equals the invoice total (${fmt(total)}).` : `Subtotal plus VAT is ${fmt(subtotal + vat)}, but the invoice total is ${fmt(total)}.`);
   }
@@ -238,7 +351,28 @@
     if (show) hint.querySelector('span').textContent = `At the VAT rates of these items, VAT on the discount would be ${fmt(info.expectedVat)}.`;
   }
 
+  // VAT on the discount is calculated from the discounted lines' own VAT rates until the user edits it.
+  function autoDiscountVat() {
+    const discount = decimalOrZero(state.draft.discount);
+    if (!discount || !state.draft.discount_scope || state.draft.discount_vat_source === 'manual') return;
+    const {info} = allocation();
+    if (!info.ready || info.expectedVat === null) return;
+    const value = info.expectedVat.toFixed(2);
+    if (state.draft.discount_vat !== value || state.draft.discount_vat_source !== 'calculated') {
+      state.draft.discount_vat = value; state.draft.discount_vat_source = 'calculated'; changed();
+    }
+  }
+  function renderVatHeader() {
+    syncInput($('discount_vat'), state.draft.discount_vat);
+    syncInput($('default_vat_rate'), state.draft.default_vat_rate);
+    sourceTag($('discount-vat-source'), state.draft.discount_vat ? state.draft.discount_vat_source : null);
+    sourceTag($('default-rate-source'), state.draft.default_vat_rate === null || state.draft.default_vat_rate === undefined ? null : state.draft.default_vat_rate_source);
+    sourceTag($('basis-source'), state.draft.line_totals_include_vat_source);
+  }
+
   function render() {
+    autoDiscountVat();
+    renderVatHeader();
     const grouped = projected(), alloc = allocation();
     state.draft.items.forEach((_, index) => renderLine(index, grouped, alloc));
     renderStatus(); renderTotals(alloc); renderEstimate(); renderDiscountHints(alloc);
@@ -310,10 +444,12 @@
       input.value = item[key] ?? '';
       input.addEventListener('input', () => {
         item[key] = input.value === '' ? null : input.value;
+        lineFieldChanged(item, key);
         changed(); render();
         if (['product_code', 'brand', 'tyre_size', 'pattern_model'].includes(key)) {clearTimeout(timer); timer = setTimeout(search, 350);}
       });
     }));
+    detail.querySelector('.use-calculated-vat').addEventListener('click', () => {item.vat_source = 'calculated'; recalc(item, true); changed(); render();});
     row.querySelector('.discount-applies').addEventListener('change', event => {item.discount_applies = event.target.checked ? true : null; changed(); render();});
     const searchInput = detail.querySelector('.product-search');
     searchInput.id = `product-search-${index}`;
@@ -340,14 +476,59 @@
     });
   });
 
-  ['supplier_name', 'invoice_number', 'invoice_date', 'discount', 'discount_vat', 'subtotal', 'vat', 'invoice_total'].forEach(key => $(key).addEventListener('input', event => {state.draft[key] = event.target.value || null; changed(); render();}));
+  ['supplier_name', 'invoice_number', 'invoice_date', 'discount', 'subtotal', 'vat', 'invoice_total'].forEach(key => $(key).addEventListener('input', event => {state.draft[key] = event.target.value || null; changed(); render();}));
   $('discount_scope').addEventListener('change', event => {state.draft.discount_scope = event.target.value || null; changed(); render();});
   $('use-expected-vat').addEventListener('click', () => {
     const {info} = allocation();
     if (info.expectedVat === null) return;
-    $('discount_vat').value = info.expectedVat.toFixed(2); state.draft.discount_vat = info.expectedVat.toFixed(2); changed(); render();
+    $('discount_vat').value = info.expectedVat.toFixed(2); state.draft.discount_vat = info.expectedVat.toFixed(2);
+    state.draft.discount_vat_source = 'calculated'; changed(); render();
   });
-  $('line_totals_include_vat').addEventListener('change', event => {state.draft.line_totals_include_vat = event.target.value === '' ? null : event.target.value === 'true'; changed(); render();});
+  $('discount_vat').addEventListener('input', event => {state.draft.discount_vat = event.target.value || null; state.draft.discount_vat_source = 'manual'; changed(); render();});
+  $('vat_confirmed').addEventListener('change', event => {state.draft.vat_confirmed = event.target.checked ? true : null; changed(); render();});
+  $('line_totals_include_vat').addEventListener('change', event => {
+    const value = event.target.value, draft = state.draft;
+    vatTouched();
+    draft.line_totals_include_vat_source = value === '' ? null : 'manual';
+    if (value === 'none') {
+      // Supplier charges no VAT: every VAT figure is 0, and inclusive or exclusive makes no difference.
+      Object.assign(draft, {line_totals_include_vat: false, supplier_charges_vat: false, default_vat_rate: '0', default_vat_rate_source: 'manual'});
+      draft.items.forEach(item => Object.assign(item, {vat_rate: '0', vat_rate_source: 'default', vat: '0.00', vat_source: 'calculated'}));
+      if (decimalOrZero(draft.discount)) Object.assign(draft, {discount_vat: '0.00', discount_vat_source: 'calculated'});
+    } else {
+      draft.line_totals_include_vat = value === '' ? null : value === 'true';
+      if (draft.supplier_charges_vat === false) draft.supplier_charges_vat = null;
+      draft.items.forEach(item => recalc(item, false));
+    }
+    changed(); render();
+  });
+  $('default_vat_rate').addEventListener('input', event => {
+    const draft = state.draft;
+    draft.default_vat_rate = event.target.value === '' ? null : event.target.value; draft.default_vat_rate_source = 'manual'; vatTouched();
+    // Lines following the default move with it; lines with their own printed, detected or edited rate do not.
+    draft.items.forEach(item => {
+      if ((item.vat_rate_source && item.vat_rate_source !== 'default') || zeroType(item)) return;
+      item.vat_rate = draft.default_vat_rate; item.vat_rate_source = draft.default_vat_rate === null ? null : 'default';
+      recalc(item, item.vat_source === null || item.vat_source === undefined || item.vat_source === 'calculated');
+    });
+    changed(); render();
+  });
+  $('apply-vat-all').addEventListener('click', () => {
+    const draft = state.draft, rate = amount(draft.default_vat_rate), message = $('review-message');
+    message.className = '';
+    if (rate === null) {message.textContent = 'Enter the default VAT % first.'; $('default_vat_rate').focus(); return;}
+    if (!basisKnown()) {message.textContent = 'Choose whether line totals include VAT first.'; $('line_totals_include_vat').focus(); return;}
+    const replaced = draft.items.filter(item => item.vat_source === 'manual' || zeroType(item) ||
+      (amount(item.vat_rate) !== null && amount(item.vat_rate) !== rate)).length;
+    vatTouched();
+    if (replaced && !window.confirm(`Apply ${rate}% VAT to all ${draft.items.length} lines? This replaces ${replaced} line${replaced === 1 ? '' : 's'} with a different VAT % or an edited VAT amount.`)) return;
+    draft.items.forEach(item => {
+      Object.assign(item, {vat_rate: String(rate), vat_rate_source: 'default', vat_source: 'calculated', vat_treatment: rate > 0 ? 'standard' : null});
+      recalc(item, true);
+    });
+    message.textContent = `Applied ${rate}% VAT to all ${draft.items.length} lines. Check the totals below.`;
+    changed(); render();
+  });
 
   // Original invoice: collapsed by default, loaded only when first opened, and remembered on this device.
   const panel = $('original-panel'), toggle = $('toggle-original');

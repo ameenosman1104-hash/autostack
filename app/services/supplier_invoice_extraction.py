@@ -29,6 +29,9 @@ class InvoiceLine(BaseModel):
     unit_cost: float | None = Field(default=None, ge=0)
     line_total: float | None = Field(default=None, ge=0)
     vat: float | None = Field(default=None, ge=0)
+    # Printed VAT percentage for this line and whether it is marked zero-rated or exempt (same scan, no extra call).
+    vat_rate: float | None = Field(default=None, ge=0, le=100)
+    vat_treatment: Literal["standard", "zero_rated", "exempt"] | None = None
     page: int | None = Field(default=None, ge=1)
     confidence: Literal["high", "medium", "low"] = "low"
     warnings: list[str] = Field(default_factory=list, max_length=20)
@@ -44,6 +47,8 @@ class InvoiceExtraction(BaseModel):
     invoice_total: float | None = Field(default=None, ge=0)
     currency: str | None = None
     line_totals_include_vat: bool | None = None
+    vat_rate: float | None = Field(default=None, ge=0, le=100)
+    supplier_charges_vat: bool | None = None
     page_count: int | None = Field(default=None, ge=1)
     items: list[InvoiceLine] = Field(default_factory=list, max_length=200)
     warnings: list[str] = Field(default_factory=list, max_length=30)
@@ -146,6 +151,9 @@ def _call_ai(part):
                           "Use ISO dates only when unambiguous, otherwise retain the printed value and warn. "
                           "Amounts must reflect printed values, including VAT. Identify whether line totals include VAT; "
                           "return null if unclear. Do not assume currency, tax rates, brand or tyre attributes. "
+                          "Return VAT percentages only where printed (for the invoice and per line); mark lines printed as "
+                          "zero-rated or exempt; set supplier_charges_vat to false only if the invoice shows no VAT is "
+                          "charged (for example the supplier is not VAT registered), otherwise null unless clearly true. "
                           "Flag uncertain fields in warnings. Include each item's source page and confidence. "
                           "If any page or line cannot be read or output limits prevent complete extraction, warn explicitly."),
             input=[{"role": "user", "content": [part]}],

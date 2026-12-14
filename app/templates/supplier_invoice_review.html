@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/supplier-invoice-review.css', v='compact-2') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/supplier-invoice-review.css', v='vat-2') }}">
 <div class="invoice-review">
   <form id="review-form" novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -18,13 +18,22 @@
         <label>Supplier<input class="form-control form-control-sm" id="supplier_name" name="supplier_name" maxlength="200" value="{{ state.draft.supplier_name or '' }}"></label>
         <label>Invoice no.<input class="form-control form-control-sm" id="invoice_number" name="invoice_number" maxlength="100" value="{{ state.draft.invoice_number or '' }}"></label>
         <label>Date<input class="form-control form-control-sm" id="invoice_date" name="invoice_date" maxlength="10" placeholder="YYYY-MM-DD" inputmode="numeric" value="{{ state.draft.invoice_date or '' }}"></label>
-        <label>Line totals
+        {% set no_vat = state.draft.supplier_charges_vat is sameas false %}
+        <label><span class="ir-lbl">Line totals <span class="ir-src" id="basis-source"></span></span>
           <select class="form-select form-select-sm" id="line_totals_include_vat">
             <option value="">Choose VAT basis</option>
-            <option value="false" {% if state.draft.line_totals_include_vat is sameas false %}selected{% endif %}>Exclude VAT</option>
-            <option value="true" {% if state.draft.line_totals_include_vat is sameas true %}selected{% endif %}>Include VAT</option>
+            <option value="false" {% if state.draft.line_totals_include_vat is sameas false and not no_vat %}selected{% endif %}>Exclude VAT</option>
+            <option value="true" {% if state.draft.line_totals_include_vat is sameas true and not no_vat %}selected{% endif %}>Include VAT</option>
+            <option value="none" {% if no_vat %}selected{% endif %}>No VAT charged</option>
           </select>
         </label>
+        <div class="ir-vat-default">
+          <label for="default_vat_rate"><span class="ir-lbl">Default VAT % <span class="ir-src" id="default-rate-source"></span></span></label>
+          <div class="ir-vat-default-row">
+            <input class="form-control form-control-sm" id="default_vat_rate" type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="e.g. 15" value="{{ state.draft.default_vat_rate if state.draft.default_vat_rate is not none else '' }}">
+            <button type="button" class="btn btn-sm btn-outline-primary" id="apply-vat-all" title="Use this VAT % on every invoice line">Apply to all</button>
+          </div>
+        </div>
       </div>
 
       <div class="ir-body">
@@ -50,6 +59,11 @@
               <details><summary class="small text-muted">Original AI extraction flags</summary><ul class="small mt-1 mb-0">{% for flag in state.source_flags %}<li>{{ flag }}</li>{% else %}<li>No original flags.</li>{% endfor %}</ul></details>
             </details>
             <div class="ir-totals" id="totals">
+              <div class="ir-vat-status" id="vat-status" aria-live="polite">
+                <p class="ir-vat-status-text mb-0"></p>
+                <ul class="ir-vat-reasons small mb-1"></ul>
+                <label class="ir-vat-confirm" hidden><input type="checkbox" class="form-check-input" id="vat_confirmed"> VAT checked against the invoice</label>
+              </div>
               <label class="ir-total-row">Discount <span class="ir-hint">excl. VAT</span><input class="form-control form-control-sm" id="discount" name="discount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="None" value="{{ state.draft.discount if state.draft.discount is not none else '' }}"></label>
               <label class="ir-total-row ir-scope-row">Discount applies to
                 <select class="form-select form-select-sm" id="discount_scope">
@@ -59,11 +73,11 @@
                   <option value="selected" {% if state.draft.discount_scope == 'selected' %}selected{% endif %}>Selected invoice items only</option>
                 </select></label>
               <p class="ir-scope-note small" id="discount-scope-note" hidden></p>
-              <label class="ir-total-row">VAT on discount<input class="form-control form-control-sm" id="discount_vat" name="discount_vat" type="number" min="0" step="0.01" inputmode="decimal" placeholder="None" value="{{ state.draft.discount_vat if state.draft.discount_vat is not none else '' }}"></label>
+              <label class="ir-total-row"><span>VAT on discount <span class="ir-src" id="discount-vat-source"></span></span><input class="form-control form-control-sm" id="discount_vat" name="discount_vat" type="number" min="0" step="0.01" inputmode="decimal" placeholder="None" value="{{ state.draft.discount_vat if state.draft.discount_vat is not none else '' }}"></label>
               <p class="ir-vat-hint small" id="discount-vat-hint" hidden><span></span> <button type="button" class="btn btn-link btn-sm p-0" id="use-expected-vat">Use this</button></p>
-              <label class="ir-total-row">Subtotal <span class="ir-hint">excl. VAT</span><input class="form-control form-control-sm" id="subtotal" name="subtotal" type="number" min="0" step="0.01" inputmode="decimal" value="{{ state.draft.subtotal if state.draft.subtotal is not none else '' }}"></label>
-              <label class="ir-total-row">Invoice VAT<input class="form-control form-control-sm" id="vat" name="vat" type="number" min="0" step="0.01" inputmode="decimal" value="{{ state.draft.vat if state.draft.vat is not none else '' }}"></label>
-              <label class="ir-total-row ir-grand">Invoice total<input class="form-control form-control-sm" id="invoice_total" name="invoice_total" type="number" min="0" step="0.01" inputmode="decimal" value="{{ state.draft.invoice_total if state.draft.invoice_total is not none else '' }}"></label>
+              <label class="ir-total-row"><span>Subtotal <span class="ir-hint">excl. VAT</span><small class="ir-calc" id="calc-subtotal"></small></span><input class="form-control form-control-sm" id="subtotal" name="subtotal" type="number" min="0" step="0.01" inputmode="decimal" value="{{ state.draft.subtotal if state.draft.subtotal is not none else '' }}"></label>
+              <label class="ir-total-row"><span>Invoice VAT<small class="ir-calc" id="calc-vat"></small></span><input class="form-control form-control-sm" id="vat" name="vat" type="number" min="0" step="0.01" inputmode="decimal" value="{{ state.draft.vat if state.draft.vat is not none else '' }}"></label>
+              <label class="ir-total-row ir-grand"><span>Invoice total<small class="ir-calc" id="calc-total"></small></span><input class="form-control form-control-sm" id="invoice_total" name="invoice_total" type="number" min="0" step="0.01" inputmode="decimal" value="{{ state.draft.invoice_total if state.draft.invoice_total is not none else '' }}"></label>
               <ul class="ir-recon" id="reconciliation" aria-live="polite"></ul>
             </div>
           </div>
@@ -102,7 +116,13 @@
           <label>Brand<input data-field="brand" class="form-control form-control-sm" maxlength="100"></label>
           <label>Tyre size<input data-field="tyre_size" class="form-control form-control-sm" maxlength="100"></label>
           <label>Pattern / model<input data-field="pattern_model" class="form-control form-control-sm" maxlength="100"></label>
-          <label>Line VAT<input data-field="vat" type="number" min="0" step="0.01" inputmode="decimal" class="form-control form-control-sm"></label>
+          <fieldset class="ir-wide ir-vat">
+            <legend>VAT for this line</legend>
+            <label>VAT type<select data-field="vat_treatment" class="form-select form-select-sm"><option value="">Not specified</option><option value="standard">Standard</option><option value="zero_rated">Zero-rated</option><option value="exempt">Exempt</option></select></label>
+            <label><span class="ir-lbl">VAT % <span class="ir-src vat-rate-source"></span></span><input data-field="vat_rate" type="number" min="0" max="100" step="0.01" inputmode="decimal" class="form-control form-control-sm"></label>
+            <label><span class="ir-lbl">Line VAT <span class="ir-src vat-source"></span></span><input data-field="vat" type="number" min="0" step="0.01" inputmode="decimal" class="form-control form-control-sm"></label>
+            <p class="ir-vat-note small"><span class="vat-note"></span> <button type="button" class="btn btn-link btn-sm p-0 use-calculated-vat" hidden>Use calculated VAT</button></p>
+          </fieldset>
           <div class="ir-wide line-source-warnings small"></div>
           <dl class="ir-wide ir-preview">
             <div><dt>Current stock</dt><dd class="stock-current"></dd></div>
@@ -134,5 +154,5 @@
 {% block scripts %}
 <script id="review-state" type="application/json">{{ state|tojson }}</script>
 <script>window.invoiceReviewUrls = {save: {{ url_for('supplier_invoices.save_review_draft', invoice_id=state.invoice_id)|tojson }}, products: {{ url_for('supplier_invoices.search_review_products')|tojson }}};</script>
-<script src="{{ url_for('static', filename='js/supplier-invoice-review.js', v='compact-2') }}" defer></script>
+<script src="{{ url_for('static', filename='js/supplier-invoice-review.js', v='vat-2') }}" defer></script>
 {% endblock %}
