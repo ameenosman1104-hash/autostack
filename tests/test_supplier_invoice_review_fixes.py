@@ -85,7 +85,8 @@ def test_server_still_only_saves_iso_dates(app, client, auth_headers):
 def test_previously_scanned_invoice_gets_no_invented_rate(app, client, auth_headers):
     draft = review(client, create(client, unprinted_vat_scan()))
     assert draft["default_vat_rate"] is None
-    assert draft["line_totals_include_vat"] is False and draft["line_totals_include_vat_source"] == "detected"
+    # Only the subtotal is printed (no VAT, no total), which cannot show whether prices include VAT: left for the user.
+    assert draft["line_totals_include_vat"] is None and draft.get("line_totals_include_vat_source") is None
     assert draft["items"][0]["vat"] is None and draft["items"][0]["vat_rate"] is None
 
 
@@ -276,7 +277,10 @@ def test_vat_options_on_a_previously_scanned_invoice(live):
                               expect(page.locator("#total-head")).to_have_text("Line total " + text))
         # The printed date is shown readably and saved as YYYY-MM-DD.
         expect(page.locator("#invoice_date")).to_have_value("13 Dec 2026")
-        heads("excl. VAT")                                                     # detected from the totals
+        heads("")                                                              # basis not established: asked
+        expect(page.locator("#line_totals_include_vat")).to_have_value("")
+        page.select_option("#line_totals_include_vat", "false")
+        heads("excl. VAT")
         expect(row.locator("td").nth(4)).to_have_attribute("data-label", "Line total excl. VAT")   # phone label
         # Prices include VAT: VAT is taken out of the entered price.
         page.select_option("#line_totals_include_vat", "true")

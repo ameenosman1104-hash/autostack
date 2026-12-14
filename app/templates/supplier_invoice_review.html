@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/supplier-invoice-review.css', v='search-1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/supplier-invoice-review.css', v='vat-6') }}">
 <div class="invoice-review">
   <form id="review-form" novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -163,5 +163,5 @@
 {% block scripts %}
 <script id="review-state" type="application/json">{{ state|tojson }}</script>
 <script>window.invoiceReviewUrls = {save: {{ url_for('supplier_invoices.save_review_draft', invoice_id=state.invoice_id)|tojson }}, products: {{ url_for('supplier_invoices.search_review_products')|tojson }}};</script>
-<script src="{{ url_for('static', filename='js/supplier-invoice-review.js', v='search-1') }}" defer></script>
+<script src="{{ url_for('static', filename='js/supplier-invoice-review.js', v='vat-6') }}" defer></script>
 {% endblock %}

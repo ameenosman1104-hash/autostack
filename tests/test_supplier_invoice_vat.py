@@ -138,11 +138,9 @@ def test_calculated_vat_confirms_and_keeps_exclusive_costs(app, client, auth_hea
     for item, pid in zip(draft["items"], (21, 22, None, 24, 25)):
         item.update(match_type="existing" if pid else "new", matched_product_id=pid)
     assert save(client, iid, draft).status_code == 200
-    with pytest.raises(ReviewError, match=r'tick "VAT checked".*Lines 1, 2, 3, 4, 5: VAT was not printed'):
-        preview(app, iid)                                                    # calculated VAT is never confirmed silently
-    draft = review(client, iid)
-    draft["vat_confirmed"] = True
-    assert save(client, iid, draft).status_code == 200
+    # The invoice prints 15%, the price basis and the invoice VAT, and the calculated line VAT adds up to it, so no
+    # "VAT checked" tick is needed (invoices that do not print all of these still need it; see
+    # test_supplier_invoice_vat_automation.py).
     state = preview(app, iid)
     assert state["lines"][0]["vat_rate"] == "15" and state["lines"][0]["vat_source"] == "calculated"
     page = client.get(f"/suppliers/invoices/{iid}/confirm").get_data(as_text=True)

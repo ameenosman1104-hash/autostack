@@ -141,13 +141,24 @@
     el.className = el.className.replace(/\s*is-(auto|manual)/g, '') + (source ? (source === 'manual' ? ' is-manual' : ' is-auto') : '');
   }
   // Mirrors needs_vat_confirmation on the server, which decides whether confirmation may proceed.
+  // Mirrors calculated_vat_established: calculated line VAT needs no check when the invoice prints the VAT %, the
+  // price basis and the invoice VAT, and the calculated amounts add up to that printed VAT.
+  function calculatedVatEstablished() {
+    const draft = state.draft, vat = amount(draft.vat);
+    if (draft.line_totals_include_vat_source !== 'invoice' || vat === null) return false;
+    const printedDefault = draft.default_vat_rate_source === 'invoice';
+    if (draft.items.some(item => item.vat_source === 'calculated' && !(item.vat_rate_source === 'invoice' || (item.vat_rate_source === 'default' && printedDefault)))) return false;
+    const lineVat = draft.items.map(item => amount(item.vat));
+    if (lineVat.includes(null)) return false;
+    return near(lineVat.reduce((a, b) => a + b, 0) - decimalOrZero(draft.discount_vat), vat);
+  }
   function vatReasons() {
     const draft = state.draft, reasons = [];
     if (draft.line_totals_include_vat_source === 'detected') {
       reasons.push(draft.supplier_charges_vat === false ? 'The invoice does not say that no VAT is charged; this was worked out from its totals.'
         : `Prices were worked out as ${includeVat() ? 'including' : 'excluding'} VAT from the invoice totals.`);
     }
-    const calculated = draft.supplier_charges_vat === false ? [] : draft.items.map((item, i) => item.vat_source === 'calculated' ? String(i + 1) : null).filter(Boolean);
+    const calculated = draft.supplier_charges_vat === false || calculatedVatEstablished() ? [] : draft.items.map((item, i) => item.vat_source === 'calculated' ? String(i + 1) : null).filter(Boolean);
     if (calculated.length) reasons.push(`${calculated.length === 1 ? 'Line' : 'Lines'} ${calculated.join(', ')}: VAT was not printed and was calculated from the VAT %.`);
     draft.items.forEach((item, i) => {
       const rate = amount(item.vat_rate);

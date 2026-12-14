@@ -84,8 +84,9 @@ def detect(draft, source):
     elif draft.get("line_totals_include_vat") is not None:
         draft["line_totals_include_vat_source"] = "invoice"
     else:
+        # Only both printed totals can tell the bases apart; one total alone (or no VAT figure) is left for the user.
         totals = [number(i.get("line_total")) for i in items]
-        if items and None not in totals:
+        if items and None not in totals and subtotal is not None and total is not None:
             lines_sum = sum(totals, Decimal(0))
             to_subtotal, to_total = _near(lines_sum, subtotal), _near(lines_sum, total)
             if to_subtotal != to_total:
@@ -166,6 +167,24 @@ def _odd_rate(rate):
     return rate is not None and abs(rate * 2 - (rate * 2).to_integral_value()) > Decimal("0.02")
 
 
+def calculated_vat_established(draft):
+    """True when every calculated line VAT follows from figures printed on the invoice itself (mirrored in the
+    review screen): a printed VAT % for the line, a printed price basis, and line VAT less any VAT on the discount
+    equal to the printed invoice VAT."""
+    items, vat = draft["items"], number(draft.get("vat"))
+    if draft.get("line_totals_include_vat_source") != "invoice" or vat is None:
+        return False
+    printed_default = draft.get("default_vat_rate_source") == "invoice"
+    for item in items:
+        if item.get("vat_source") == "calculated" and not (
+                item.get("vat_rate_source") == "invoice" or (item.get("vat_rate_source") == "default" and printed_default)):
+            return False
+    line_vat = [number(item.get("vat")) for item in items]
+    if None in line_vat:
+        return False
+    return _near(sum(line_vat, Decimal(0)) - (number(draft.get("discount_vat")) or Decimal(0)), vat)
+
+
 def needs_vat_confirmation(draft):
     """Reasons the VAT treatment was not read directly from the invoice and must be confirmed by the user.
 
@@ -179,7 +198,9 @@ def needs_vat_confirmation(draft):
             reasons.append("Prices were worked out as " + ("including" if draft.get("line_totals_include_vat") else "excluding") +
                            " VAT from the invoice totals.")
     # With no VAT charged, zero line VAT follows from that decision, which is itself either stated or flagged above.
-    calculated = [] if draft.get("supplier_charges_vat") is False else \
+    # Calculated line VAT is also fully established when the invoice prints the VAT %, the price basis and the
+    # invoice VAT, and the calculated amounts add up to that printed VAT.
+    calculated = [] if draft.get("supplier_charges_vat") is False or calculated_vat_established(draft) else \
         [str(i + 1) for i, item in enumerate(draft["items"]) if item.get("vat_source") == "calculated"]
     if calculated:
         reasons.append(("Line " if len(calculated) == 1 else "Lines ") + ", ".join(calculated) +
