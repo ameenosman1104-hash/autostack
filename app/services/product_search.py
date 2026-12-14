@@ -178,6 +178,18 @@ def _prefilter(size, words):
     return "".join(clauses), params
 
 
+def details(product):
+    """Brand, tyre size and pattern for display, from the product's columns or its imported columns, as search shows them."""
+    meta = _metadata(product.get("extra_data"))
+    psize = product_size(product.get("tyre_size"), product.get("name"), meta, product.get("code"), meta.get("other", ()))
+    return {
+        "brand": _clean(product.get("brand")) or next(iter(meta.get("brand", [])), ""),
+        "tyre_size": _clean(product.get("tyre_size")) or (
+            f"{psize[0]}/{psize[1]}R{psize[2]}" if psize[0] and psize[1] and psize[2] else ""),
+        "pattern": _clean(product.get("pattern")) or next(iter(meta.get("pattern", [])), ""),
+    }
+
+
 def search_products(tid, query, limit=MAX_RESULTS):
     """Ranked, non-deleted products of shop ``tid`` that match ``query``; [] for a blank query."""
     query_lc = _clean(query)[:MAX_QUERY].lower()

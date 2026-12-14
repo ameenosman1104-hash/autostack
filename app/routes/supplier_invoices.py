@@ -355,16 +355,24 @@ def save_review_draft(invoice_id):
 @supplier_invoices_bp.route("/products", methods=["GET"])
 @login_required
 def search_review_products():
-    from app.services.supplier_invoice_review import _products, matches
+    from app.services.product_search import search_products
+    from app.services.supplier_invoice_review import _products, matches, product_card
     allowed = {"q", "code", "tyre_size", "brand", "pattern_model"}
     if any(key not in allowed or len(request.args.getlist(key)) != 1 for key in request.args):
         return jsonify({"error": "Invalid product search"}), 400
     args = {key: request.args.get(key, "").strip() for key in allowed}
     if any(len(value) > 120 for value in args.values()):
         return jsonify({"error": "Search is too long"}), 400
+    query = args.pop("q")
     conn = get_conn(current_user.tenant_id)
     try:
-        return jsonify({"products": matches(_products(conn), query=args.pop("q"), **args)})
+        if not query:  # suggestions from the invoice line's code, size, brand and pattern
+            return jsonify({"products": matches(_products(conn), **args)})
+        # Typed searches use the same ranked search as POS, Quotations and Job Cards (brand, size in any spelling,
+        # pattern, SKU and combined terms).
+        found = search_products(current_user.tenant_id, query, limit=20)
+        by_id = {p["id"]: p for p in _products(conn) if p["id"] in {f["id"] for f in found}}
+        return jsonify({"products": [product_card(by_id[f["id"]]) for f in found if f["id"] in by_id]})
     finally:
         conn.close()
 

@@ -470,10 +470,15 @@
     const list = detail.querySelector('.match-results'); list.replaceChildren();
     detail.querySelector('.match-caption').textContent = isSearch ? 'Search results: choose one to select it' : 'Suggested matches: not selected until you choose one';
     if (!products.length) {list.append(node('li', 'ir-empty', 'No matching products. Refine the search or add a new product.')); return;}
-    products.slice(0, 8).forEach(product => {
+    products.slice(0, 20).forEach(product => {
       const li = node('li'); const button = node('button', 'match-candidate'); button.type = 'button';
-      button.append(node('span', 'ir-cand-code', product.code), node('span', 'ir-cand-name', product.name),
-                    node('span', 'ir-cand-meta', `Stock ${product.current_stock}${product.reasons && product.reasons.length ? ' · ' + product.reasons.join(', ') : ''}`));
+      const cost = amount(product.last_cost_price);
+      const specs = [product.brand, product.tyre_size, product.pattern].filter(Boolean).join(' · ');
+      const facts = [`Stock ${product.current_stock}`, cost ? `Cost ${fmt(cost)}` : 'No cost yet',
+                     product.reasons && product.reasons.length ? 'Matches ' + product.reasons.join(', ').toLowerCase() : ''].filter(Boolean).join(' · ');
+      button.append(node('span', 'ir-cand-name', product.name), node('span', 'ir-cand-code', product.code));
+      if (specs) button.append(node('span', 'ir-cand-specs', specs));
+      button.append(node('span', 'ir-cand-meta', facts));
       button.addEventListener('click', () => choose(index, product));
       button.addEventListener('keydown', event => {
         if (event.key === 'ArrowDown') {event.preventDefault(); (li.nextElementSibling?.querySelector('button'))?.focus();}
@@ -481,6 +486,8 @@
       });
       li.append(button); list.append(li);
     });
+    // Keep the results clear of the sticky Save Draft / Confirm bar (scroll-margin-bottom leaves room for it).
+    if (!detail.hidden) (detail.querySelector('.ir-match-actions') || list).scrollIntoView({block: 'nearest'});
   }
 
   function choose(index, product) {

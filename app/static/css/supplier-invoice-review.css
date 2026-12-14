@@ -58,15 +58,18 @@ button.ir-chip {cursor:pointer}
 .line-source-warnings {color:var(--ir-warn)}
 .line-source-warnings:empty {display:none}
 .match-caption {color:var(--text-muted);margin:.35rem 0 .2rem}
-.match-results {list-style:none;margin:0;padding:0;max-height:13.5rem;overflow-y:auto;border:1px solid var(--ir-line);border-radius:8px}
+.match-results {list-style:none;margin:0;padding:0;max-height:16rem;overflow-y:auto;border:1px solid var(--ir-line);border-radius:8px;scroll-margin-bottom:6.5rem}
 .match-results li + li {border-top:1px solid var(--ir-line)}
-.match-candidate {display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:.6rem;width:100%;text-align:left;background:var(--bg-primary);color:var(--text-primary);border:0;padding:.4rem .55rem;font-size:.8rem}
+.match-candidate {display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:.6rem;row-gap:.05rem;width:100%;text-align:left;background:var(--bg-primary);color:var(--text-primary);border:0;padding:.4rem .55rem;font-size:.8rem}
 .match-candidate:hover {background:var(--bg-tertiary)}
 .ir-cand-code {font-family:var(--bs-font-monospace,monospace);color:var(--ir-ok);font-size:.76rem}
 .ir-cand-name {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ir-cand-meta {grid-column:2;font-size:.72rem;color:var(--text-muted)}
+.ir-cand-name {font-weight:600}
+.ir-cand-code {text-align:right}
+.ir-cand-specs {grid-column:1/-1;font-size:.74rem;color:var(--text-primary)}
+.ir-cand-meta {grid-column:1/-1;font-size:.72rem;color:var(--text-muted)}
 .ir-empty {padding:.5rem .6rem;font-size:.8rem;color:var(--text-muted)}
-.ir-match-actions {display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.45rem}
+.ir-match-actions {display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.45rem;scroll-margin-bottom:6.5rem}
 .ir-match-actions .btn {width:auto!important}
 .ir-new-note {color:var(--ir-new);margin:.4rem 0 0}
 .ir-service-note {color:var(--ir-svc);margin:.4rem 0 0}
@@ -184,3 +187,9 @@ button.ir-chip {cursor:pointer}
 #invoice_date.is-invalid {border-color:var(--ir-bad)}
 .ir-vat-sum {grid-column:1/-1;margin:0;color:var(--text-muted);font-variant-numeric:tabular-nums}
 .ir-vat-sum:empty {display:none}
+/* Product search: on phones the action bar stops floating while the search box is in use, so it never covers results */
+@media (max-width:760px) {
+  .ir-cand-name {white-space:normal}
+  .match-results {max-height:none;scroll-margin-bottom:10rem}
+  .invoice-review:has(.product-search:focus) .ir-savebar, .invoice-review:has(.match-candidate:focus) .ir-savebar {position:static}
+}

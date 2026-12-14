@@ -159,7 +159,15 @@ def _invoice(conn, invoice_id):
 
 def _products(conn):
     return [dict(row) for row in conn.execute("""SELECT id, code, name, current_stock, extra_data,
-        category, supplier FROM products WHERE deleted=0 OR deleted IS NULL ORDER BY name""")]
+        category, supplier, brand, tyre_size, pattern, last_cost_price FROM products
+        WHERE deleted=0 OR deleted IS NULL ORDER BY name""")]
+
+
+def product_card(product, **extra):
+    """What the review screen shows for a product: name, brand, tyre size, pattern, code, stock and purchase cost."""
+    from app.services.product_search import details
+    return {"id": product["id"], "code": product["code"], "name": product["name"], **details(product),
+            "current_stock": product["current_stock"], "last_cost_price": product.get("last_cost_price"), **extra}
 
 
 def normalized(value):
@@ -170,7 +178,8 @@ def matches(products, query="", **hints):
     """Score deterministic hints; a suggestion never becomes an approved mapping."""
     ranked = []
     for product in products:
-        text = " ".join(str(product.get(key) or "") for key in ("code", "name", "category", "supplier", "extra_data"))
+        text = " ".join(str(product.get(key) or "") for key in ("code", "name", "category", "supplier", "extra_data",
+                                                                 "brand", "tyre_size", "pattern"))
         searchable = normalized(text)
         if query and not all(normalized(word) in searchable for word in query.split()):
             continue
@@ -184,8 +193,7 @@ def matches(products, query="", **hints):
                 reasons.append(label)
         if not query and any(hints.values()) and not score:
             continue
-        ranked.append({"id": product["id"], "code": product["code"], "name": product["name"],
-                       "current_stock": product["current_stock"], "score": score, "reasons": reasons})
+        ranked.append(product_card(product, score=score, reasons=reasons))
     return sorted(ranked, key=lambda item: (-item["score"], item["name"], item["id"]))[:20]
 
 
