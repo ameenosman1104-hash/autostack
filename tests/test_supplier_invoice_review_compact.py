@@ -142,7 +142,7 @@ def test_compact_review_desktop_flow(live):
         # Inline edit: a wrong quantity is flagged on the row and in the totals immediately, then corrected.
         qty = rows.nth(3).locator('input[data-field="quantity"]')
         qty.fill("5")
-        expect(rows.nth(3).locator(".line-check")).to_contain_text("Qty × unit cost is 3,675.00, but the line total is 4,410.00")
+        expect(rows.nth(3).locator(".line-check")).to_contain_text("Qty × unit price is 3,675.00, but the line total is 4,410.00")
         expect(page.locator("#reconciliation .is-ok")).to_have_count(3)  # line totals are unchanged, so totals still reconcile
         qty.fill("6")
         expect(rows.nth(3).locator(".line-check")).to_have_text("")

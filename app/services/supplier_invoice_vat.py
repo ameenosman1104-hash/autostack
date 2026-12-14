@@ -191,6 +191,17 @@ def needs_vat_confirmation(draft):
     return reasons
 
 
+def scanned_vat(source):
+    """VAT the scan read from the invoice itself (the larger of the invoice VAT and the line VAT), or None.
+
+    Used so "No VAT charged" can never hide VAT that is printed on the invoice."""
+    printed = [number(source.get("vat"))]
+    lines = [number(item.get("vat")) for item in source.get("items") or []]
+    printed.append(sum((v for v in lines if v is not None), Decimal(0)) if any(v is not None for v in lines) else None)
+    found = [v for v in printed if v is not None]
+    return max(found) if found else None
+
+
 def vat_notices(draft):
     """Review-screen notices; they explain where VAT figures came from and never block saving a draft."""
     notices = []

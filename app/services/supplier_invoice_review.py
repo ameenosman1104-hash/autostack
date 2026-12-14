@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, field_validator
 from app.tenant_db import get_conn
 from app.services.supplier_invoice_extraction import InvoiceExtraction, InvoiceLine, review_flags
-from app.services.supplier_invoice_vat import detect as detect_vat, vat_notices
+from app.services.supplier_invoice_vat import detect as detect_vat, scanned_vat, vat_notices
 
 
 class ReviewError(Exception):
@@ -26,6 +26,9 @@ class ReviewLine(BaseModel):
     pattern_model: str | None = Field(default=None, max_length=100)
     quantity: Decimal | None = Field(default=None, gt=0, le=1000000, decimal_places=3)
     unit_cost: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=4)
+    # The unit price as entered, on the same VAT basis as line_total (VAT-inclusive when prices include VAT).
+    # Switching the VAT option never changes it; unit_cost (excluding VAT, the stock cost) is worked out from it.
+    unit_price: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=4)
     line_total: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=2)
     vat: Decimal | None = Field(default=None, ge=0, le=1000000000, decimal_places=2)
     # "service" is a non-stock line (delivery, labour, fees): it counts in the invoice totals but never in stock.
@@ -221,6 +224,7 @@ def _context(conn, invoice, draft):
     except ValidationError:
         notices.append("Some extracted values need correction before saving.")
     notices.extend(vat_notices(draft))
+    printed_vat = scanned_vat(source)
     duplicates = []
     for row in conn.execute("""SELECT i.id, i.supplier_name, i.invoice_number, r.draft_json FROM supplier_invoices i
         LEFT JOIN supplier_invoice_reviews r ON r.supplier_invoice_id=i.id WHERE i.id != ?""", (invoice["id"],)):
@@ -274,7 +278,8 @@ def _context(conn, invoice, draft):
     return {"draft": draft, "previews": previews, "warnings": list(dict.fromkeys(notices)),
             "source_flags": source.get("review_flags", []), "duplicate_ids": duplicates,
             "estimated_purchase_cost": str(estimate.quantize(Decimal("0.01"))), "cost_is_complete": complete,
-            "currency": source.get("currency"), "status": invoice["status"], "invoice_id": invoice["id"]}
+            "currency": source.get("currency"), "status": invoice["status"], "invoice_id": invoice["id"],
+            "scanned_vat": None if printed_vat is None else str(printed_vat)}
 
 
 def load_review(tenant_id, invoice_id):

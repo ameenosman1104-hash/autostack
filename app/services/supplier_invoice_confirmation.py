@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from app.tenant_db import get_conn
 from app.services.supplier_invoice_review import ReviewDraft, ReviewError, _invoice, normalized
-from app.services.supplier_invoice_vat import line_vat_problem, needs_vat_confirmation
+from app.services.supplier_invoice_vat import line_vat_problem, needs_vat_confirmation, scanned_vat
 
 
 def _serializer():
@@ -25,7 +25,7 @@ def _digest(value):
 CENT, COST_PLACES = Decimal("0.01"), Decimal("0.0001")
 LATER_DRAFT_FIELDS = ("discount", "discount_vat", "discount_scope", "discount_vat_source", "line_totals_include_vat_source",
                       "default_vat_rate", "default_vat_rate_source", "supplier_charges_vat", "vat_confirmed")
-LATER_LINE_FIELDS = ("discount_applies", "vat_rate", "vat_rate_source", "vat_source", "vat_treatment")
+LATER_LINE_FIELDS = ("discount_applies", "vat_rate", "vat_rate_source", "vat_source", "vat_treatment", "unit_price")
 
 
 def _rate(item):
@@ -119,6 +119,11 @@ def _prepare(conn, invoice_id):
     if draft.supplier_charges_vat is False and (draft.vat != 0 or discount_vat != 0 or any(i.vat for i in draft.items)):
         raise ReviewError("This invoice is marked as charging no VAT, so the invoice VAT, line VAT and VAT on the "
                           "discount must all be 0")
+    if draft.supplier_charges_vat is False:
+        printed = scanned_vat(json.loads(invoice["extracted_json"]))
+        if printed:
+            raise ReviewError(f"The invoice shows VAT of {printed:.2f}, so it cannot be marked as No VAT charged. "
+                              "Choose Prices include VAT or Prices exclude VAT and check the VAT against the invoice")
     lines, identities, new_codes = [], [], set()
     net_sum = vat_sum = Decimal(0)
     for index, item in enumerate(draft.items):
@@ -128,6 +133,9 @@ def _prepare(conn, invoice_id):
         if problem:
             raise ReviewError(f"Line {index+1}: {problem}")
         net = item.line_total - item.vat if draft.line_totals_include_vat else item.line_total
+        # The entered unit price is on the line total's basis; the unit cost (excluding VAT) is checked below.
+        if item.unit_price is not None and abs(item.quantity * item.unit_price - item.line_total) > tolerance:
+            raise ReviewError(f"Line {index+1}: quantity times unit price must equal the line total")
         if net < 0 or abs(item.quantity * item.unit_cost - net) > tolerance:
             raise ReviewError(f"Line {index+1}: quantity times unit cost must equal the line total excluding VAT")
         net_sum += net
