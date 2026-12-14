@@ -10,7 +10,8 @@ from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from pydantic import ValidationError
 
 from app.tenant_db import get_conn
-from app.services.supplier_invoice_review import ReviewDraft, ReviewError, _invoice, normalized
+from app.services.supplier_invoice_review import (INPUT_VAT_SETTING, ReviewDraft, ReviewError, _invoice, normalized,
+                                                  shop_input_vat_recoverable)
 from app.services.supplier_invoice_vat import line_vat_problem, needs_vat_confirmation, scanned_vat
 
 
@@ -24,7 +25,8 @@ def _digest(value):
 
 CENT, COST_PLACES = Decimal("0.01"), Decimal("0.0001")
 LATER_DRAFT_FIELDS = ("discount", "discount_vat", "discount_scope", "discount_vat_source", "line_totals_include_vat_source",
-                      "default_vat_rate", "default_vat_rate_source", "supplier_charges_vat", "vat_confirmed")
+                      "default_vat_rate", "default_vat_rate_source", "supplier_charges_vat", "vat_confirmed",
+                      "scan_vat_corrected", "input_vat_recoverable")
 LATER_LINE_FIELDS = ("discount_applies", "vat_rate", "vat_rate_source", "vat_source", "vat_treatment", "unit_price")
 
 
@@ -48,10 +50,23 @@ def allocate_discount(draft, lines, discount, discount_vat):
     """Spread an invoice discount over the lines it applies to, in proportion to their value excluding VAT.
 
     Adds to every line: discount_eligible, allocated_discount, allocated_discount_vat and effective_unit_cost
-    (unit cost less the line's share of the discount per unit; this is the stock cost price saved)."""
+    (unit cost less the line's share of the discount per unit; this is the stock cost price saved). Lines marked
+    vat_in_cost (the business cannot claim the VAT back) also carry their VAT, less the VAT on their discount share."""
     for line in lines:
         line.update(discount_eligible=False, allocated_discount="0.00", allocated_discount_vat="0.00",
                     effective_unit_cost=line["unit_cost"])
+    try:
+        return _allocate(draft, lines, discount, discount_vat)
+    finally:
+        for line in lines:
+            if line.get("vat_in_cost") and not line["service"]:
+                quantity = Decimal(line["quantity"])
+                gross = (quantity * Decimal(line["unit_cost"]) - Decimal(line["allocated_discount"]) +
+                         Decimal(line["vat"]) - Decimal(line["allocated_discount_vat"]))
+                line["effective_unit_cost"] = str((gross / quantity).quantize(COST_PLACES, ROUND_HALF_UP))
+
+
+def _allocate(draft, lines, discount, discount_vat):
     if not discount:
         return None
     scope = draft.discount_scope
@@ -121,9 +136,10 @@ def _prepare(conn, invoice_id):
                           "discount must all be 0")
     if draft.supplier_charges_vat is False:
         printed = scanned_vat(json.loads(invoice["extracted_json"]))
-        if printed:
-            raise ReviewError(f"The invoice shows VAT of {printed:.2f}, so it cannot be marked as No VAT charged. "
-                              "Choose Prices include VAT or Prices exclude VAT and check the VAT against the invoice")
+        if printed and draft.scan_vat_corrected is not True:
+            raise ReviewError(f"The scan read VAT of {printed:.2f} on this invoice, so it cannot be marked as No VAT "
+                              "charged unless you tick that the original invoice shows no VAT. Otherwise choose Prices "
+                              "include VAT or Prices exclude VAT")
     lines, identities, new_codes = [], [], set()
     net_sum = vat_sum = Decimal(0)
     for index, item in enumerate(draft.items):
@@ -190,6 +206,17 @@ def _prepare(conn, invoice_id):
         raise ReviewError("Check the VAT against the invoice and tick \"VAT checked\" on the review screen: " + " ".join(unconfirmed))
     if not any(not line["service"] for line in lines):
         raise ReviewError("This invoice has no stock lines. Nothing would be added to stock.")
+    # Whether input VAT can be claimed back decides whether stock costs include VAT. It is never assumed.
+    recoverable = None
+    if any(Decimal(line["vat"]) for line in lines if not line["service"]):
+        recoverable = draft.input_vat_recoverable
+        if recoverable is None:
+            recoverable = shop_input_vat_recoverable(conn)
+        if recoverable is None:
+            raise ReviewError("Choose whether your business claims back the VAT on this invoice. This decides "
+                              "whether stock costs include VAT")
+        for line in lines:
+            line["vat_in_cost"] = recoverable is False
     allocate_discount(draft, lines, discount, discount_vat)
     grouped = {}
     for line in lines:
@@ -217,8 +244,14 @@ def _prepare(conn, invoice_id):
         for key in LATER_LINE_FIELDS:
             if item.get(key) is None:
                 item.pop(key, None)
-    fingerprint = _digest({"draft": dumped, "products": identities})
+    # Left out when VAT is claimed back (or not relevant), so earlier drafts keep their fingerprint.
+    fingerprint = _digest({"draft": dumped, "products": identities, **({"vat_in_cost": True} if recoverable is False else {})})
     return draft, lines, identity, fingerprint
+
+
+def _corrected_vat(conn, invoice_id):
+    printed = scanned_vat(json.loads(_invoice(conn, invoice_id)["extracted_json"]))
+    return f"{printed:.2f}" if printed else None
 
 
 def confirmation_preview(tenant_id, invoice_id):
@@ -231,7 +264,9 @@ def confirmation_preview(tenant_id, invoice_id):
         expected_vat = allocate_discount(draft, lines, draft.discount or Decimal(0), draft.discount_vat or Decimal(0))
         return {"invoice_id": invoice_id, "draft": draft.model_dump(mode="json"), "lines": lines, "token": token,
                 "discount_scope_label": DISCOUNT_SCOPES.get(draft.discount_scope) if draft.discount else None,
-                "expected_discount_vat": str(expected_vat) if expected_vat is not None else None}
+                "expected_discount_vat": str(expected_vat) if expected_vat is not None else None,
+                "stock_cost_includes_vat": any(line.get("vat_in_cost") for line in lines),
+                "scanned_vat": _corrected_vat(conn, invoice_id) if draft.scan_vat_corrected else None}
     finally:
         conn.rollback()
         conn.close()
@@ -275,6 +310,7 @@ def confirm_invoice(tenant_id, invoice_id, payload, actor):
                    "discount": str(draft.discount or 0), "discount_vat": str(draft.discount_vat or 0),
                    "discount_scope": draft.discount_scope if draft.discount else None,
                    "line_totals_include_vat": draft.line_totals_include_vat, "review_version": draft.version,
+                   "stock_cost_includes_vat": any(line.get("vat_in_cost") for line in lines),
                    "new_product_lines": new_indices, "products_updated": 0, "lines": [], "actor": actor}
         # Unique invoice PK and normalized supplier identity reserve processing within this transaction.
         conn.execute("""INSERT INTO supplier_invoice_confirmations
@@ -310,6 +346,9 @@ def confirm_invoice(tenant_id, invoice_id, payload, actor):
             updated_ids.add(pid)
         receipt["products_updated"] = len(updated_ids)
         conn.execute("UPDATE supplier_invoices SET status='processed',confirmation_date=datetime('now'),updated_at=datetime('now') WHERE id=?", (invoice_id,))
+        if draft.input_vat_recoverable is not None:  # remembered as the shop's answer for its next invoices
+            conn.execute("INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)",
+                         (INPUT_VAT_SETTING, "claim" if draft.input_vat_recoverable else "no_claim"))
         conn.execute("UPDATE supplier_invoice_confirmations SET receipt_json=? WHERE supplier_invoice_id=?", (json.dumps(receipt),invoice_id))
         conn.commit()
         return {**receipt,"already_processed":False}

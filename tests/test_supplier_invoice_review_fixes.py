@@ -12,7 +12,7 @@ from werkzeug.serving import make_server
 import tests.supplier_invoice_samples as samples
 from tests.test_supplier_invoices_phase1 import app, client, auth_headers  # noqa: F401
 from tests.supplier_invoice_samples import TID, _line
-from tests.test_supplier_invoice_service_discount import preview, product, review, save
+from tests.test_supplier_invoice_service_discount import confirm, preview, product, review, save
 from app.services.supplier_invoice_review import ReviewError, normalise_date
 
 
@@ -111,7 +111,7 @@ def test_no_vat_charged_cannot_hide_vat_printed_on_the_invoice(app, client, auth
     draft["items"][0].update(line_total="5800", vat="0", vat_rate="0", vat_treatment="zero_rated", unit_price="1450",
                              unit_cost="1450", match_type="existing", matched_product_id=21)
     assert save(client, iid, draft).status_code == 200
-    with pytest.raises(ReviewError, match="shows VAT of 870.00, so it cannot be marked as No VAT charged"):
+    with pytest.raises(ReviewError, match="read VAT of 870.00 on this invoice, so it cannot be marked as No VAT charged unless you tick"):
         preview(app, iid)
 
 
@@ -127,6 +127,104 @@ def test_entered_unit_price_must_match_the_line_total(app, client, auth_headers)
     draft["items"][0].update(unit_price="1667.5")
     assert save(client, iid, draft).status_code == 200
     assert preview(app, iid)["lines"][0]["unit_cost"] == "1450"
+
+
+def shop_input_vat(value):
+    from app.tenant_db import get_conn
+    conn = get_conn(TID)
+    conn.execute("DELETE FROM settings WHERE key='supplier_input_vat'")
+    if value:
+        conn.execute("INSERT INTO settings (key,value) VALUES ('supplier_input_vat',?)", (value,))
+    conn.commit(); conn.close()
+
+
+def stored_shop_input_vat():
+    from app.tenant_db import get_conn
+    conn = get_conn(TID)
+    row = conn.execute("SELECT value FROM settings WHERE key='supplier_input_vat'").fetchone()
+    conn.close()
+    return row["value"] if row else None
+
+
+def matched(draft, **line):
+    draft["items"][0].update(match_type="existing", matched_product_id=21, **line)
+    return draft
+
+
+def test_misread_vat_on_a_no_vat_invoice_can_be_corrected_explicitly(app, client, auth_headers):
+    """The original shows 4 x 1,450 = 5,800 and no VAT; the scan misread VAT of 870 and a total of 6,670."""
+    shop_input_vat(None)                                     # VAT never matters here, so it is not asked
+    iid = create(client, old_scan("DT-90006", [michelin(4, 1450.00, 5800.00, 870.00)], 5800.00, 870.00, 6670.00, False, "2026-12-13"))
+    draft = matched(review(client, iid), vat="0", vat_rate="0", vat_source="manual", unit_price="1450", unit_cost="1450")
+    draft.update(supplier_charges_vat=False, line_totals_include_vat=False, line_totals_include_vat_source="manual",
+                 default_vat_rate="0", vat="0", invoice_total="5800")
+    assert save(client, iid, draft).status_code == 200
+    with pytest.raises(ReviewError, match="unless you tick that the original invoice shows no VAT"):
+        preview(app, iid)
+    # Ticking the correction does not skip the figures: VAT left on the invoice still blocks.
+    draft = review(client, iid); draft.update(scan_vat_corrected=True, vat="870", invoice_total="6670")
+    assert save(client, iid, draft).status_code == 200
+    with pytest.raises(ReviewError, match="charging no VAT"):
+        preview(app, iid)
+    draft = review(client, iid); draft.update(vat="0", invoice_total="6670")
+    assert save(client, iid, draft).status_code == 200
+    with pytest.raises(ReviewError, match="Subtotal plus VAT must equal the invoice total"):
+        preview(app, iid)
+    draft = review(client, iid); draft.update(invoice_total="5800")
+    assert save(client, iid, draft).status_code == 200
+    state = preview(app, iid)
+    assert state["scanned_vat"] == "870.00" and state["lines"][0]["effective_unit_cost"] == "1450"
+    page = client.get(f"/suppliers/invoices/{iid}/confirm").get_data(as_text=True)
+    assert "The scan read VAT of 870.00 on this invoice. You marked it as charging no VAT" in page
+    confirm(app, iid, state)
+    assert product("MIC2055516PRI4")["last_cost_price"] == 1450.0
+
+
+def test_stock_cost_includes_vat_when_it_cannot_be_claimed_back(app, client, auth_headers):
+    shop_input_vat(None)
+    iid = create(client, inclusive_scan())
+    draft = matched(review(client, iid), unit_price="1667.5", unit_cost="1450")
+    draft["vat_confirmed"] = True
+    assert save(client, iid, draft).status_code == 200
+    with pytest.raises(ReviewError, match="Choose whether your business claims back the VAT"):
+        preview(app, iid)
+    draft = review(client, iid); draft["input_vat_recoverable"] = False
+    assert save(client, iid, draft).status_code == 200
+    state = preview(app, iid)
+    assert state["stock_cost_includes_vat"] is True and state["lines"][0]["effective_unit_cost"] == "1667.5000"
+    page = client.get(f"/suppliers/invoices/{iid}/confirm").get_data(as_text=True)
+    assert "Stock cost incl. VAT" in page and "does not claim this VAT back" in page and "1667.5000" in page
+    confirm(app, iid, state)
+    assert product("MIC2055516PRI4")["last_cost_price"] == 1667.5
+    assert stored_shop_input_vat() == "no_claim"
+    # The next invoice uses the remembered answer.
+    iid = create(client, {**inclusive_scan(), "invoice_number": "DT-90007"})
+    draft = matched(review(client, iid), unit_price="1667.5", unit_cost="1450")
+    assert save(client, iid, draft).status_code == 200
+    assert preview(app, iid)["lines"][0]["effective_unit_cost"] == "1667.5000"
+
+
+def test_unclaimable_vat_in_cost_follows_the_discount(app, client, auth_headers):
+    """4 x 1,000 excl. VAT + 600 VAT, less a 400 discount with 60 VAT: (4,000 - 400 + 600 - 60) / 4 = 1,035."""
+    shop_input_vat("no_claim")
+    iid = create(client, old_scan("DT-90008", [michelin(4, 1000.00, 4000.00, 600.00)], 3600.00, 540.00, 4140.00, False, "2026-12-13"))
+    draft = matched(review(client, iid), unit_price="1000", unit_cost="1000")
+    draft.update(discount="400", discount_vat="60", discount_scope="invoice", vat_confirmed=True)
+    assert save(client, iid, draft).status_code == 200
+    assert preview(app, iid)["lines"][0]["effective_unit_cost"] == "1035.0000"
+    shop_input_vat("claim")
+    assert preview(app, iid)["lines"][0]["effective_unit_cost"] == "900.0000"
+
+
+def test_changing_the_answer_after_the_final_preview_is_refused(app, client, auth_headers):
+    iid = create(client, inclusive_scan())
+    draft = matched(review(client, iid), unit_price="1667.5", unit_cost="1450")
+    assert save(client, iid, draft).status_code == 200
+    state = preview(app, iid)                                     # shop answer: claims VAT back
+    shop_input_vat("no_claim")
+    with pytest.raises(ReviewError, match="changed"):
+        confirm(app, iid, state)
+    assert product("MIC2055516PRI4")["current_stock"] == 6
 
 
 # ── In Chrome ───────────────────────────────────────────────────────────────
@@ -273,32 +371,52 @@ def test_ambiguous_date_is_asked_for_not_guessed(live):
 
 
 def test_vat_inclusive_invoice_confirms_at_the_cost_excluding_vat(live):
+    shop_input_vat(None)                                                         # the shop has never answered
     with sync_playwright() as p:
         browser, page, errors = _open(p, live)
         page.goto(f"{live['base']}/suppliers/invoices/{live['inclusive']}/review")
-        row = page.locator(".ir-row").first
+        row, recon = page.locator(".ir-row").first, page.locator("#reconciliation")
         expect(page.locator("#unit-head")).to_have_text("Unit price incl. VAT")
         expect(page.locator("#default_vat_rate")).to_have_value("15.00")           # from 870 on 5,800
         expect(row.locator(".unit-price")).to_have_value("1667.5")                 # as printed
-        expect(row.locator(".ir-unit-alt")).to_have_text("Stock cost 1,450.00")
         expect(row.locator(".line-check")).to_have_text("")
-        expect(page.locator("#reconciliation .is-bad")).to_have_count(0)
-        # The invoice shows VAT, so No VAT charged cannot be chosen to hide it.
-        none = page.locator('#line_totals_include_vat option[value="none"]')
-        expect(none).to_have_attribute("disabled", "")
-        expect(none).to_have_text("No VAT charged (invoice shows VAT 870.00)")
+        # Whether VAT can be claimed back is asked, never assumed.
+        expect(page.locator("#input_vat_recoverable")).to_have_value("")
+        expect(recon.locator(".is-bad")).to_have_text("Choose whether your business claims back the VAT (Stock cost, above).")
+        page.select_option("#input_vat_recoverable", "false")
+        expect(row.locator(".ir-unit-alt")).to_have_text("Stock cost 1,667.50")
+        expect(page.locator("#purchase-estimate")).to_contain_text("6,670.00")
+        expect(page.locator("#estimate-note")).to_contain_text("incl. VAT")
+        page.select_option("#input_vat_recoverable", "true")
+        expect(row.locator(".ir-unit-alt")).to_have_text("Stock cost 1,450.00")
+        expect(page.locator("#purchase-estimate")).to_contain_text("5,800.00")
+        expect(recon.locator(".is-bad")).to_have_count(0)
+        # No VAT charged on an invoice the scan read VAT on needs an explicit correction, and the figures must
+        # still add up with VAT at 0.
+        page.select_option("#line_totals_include_vat", "none")
+        expect(page.locator("#scan-correction")).to_be_visible()
+        expect(recon).to_contain_text("The scan read VAT of 870.00. Tick that the original invoice shows no VAT")
+        page.check("#scan_vat_corrected")
+        expect(recon).not_to_contain_text("Tick that the original")
+        expect(recon).to_contain_text("but the invoice VAT is 870.00")             # still blocked by the totals
+        page.select_option("#line_totals_include_vat", "true")
+        expect(page.locator("#scan-correction")).to_be_hidden()
+        expect(recon.locator(".is-bad")).to_have_count(0)
+        expect(row.locator(".ir-unit-alt")).to_have_text("Stock cost 1,450.00")
         row.locator(".match-toggle").click()
         page.locator(".ir-detail").first.locator(".match-candidate").filter(has_text="MIC2055516PRI4").click()
         page.click("#save-review")
         expect(page.locator("#review-message")).to_have_text("Draft saved. Stock has not changed.")
         saved = review(live["client"], live["inclusive"])
         assert (saved["items"][0]["unit_price"], saved["items"][0]["unit_cost"]) == ("1667.5", "1450")
+        assert saved["input_vat_recoverable"] is True and saved["scan_vat_corrected"] is None
         page.click("#open-confirmation"); page.wait_for_load_state()
         page.check("#explicit-confirmation")
         page.click("#confirm-form button[type=submit]")
         expect(page.locator("#confirmation-message")).to_contain_text("Stock added successfully")
         mic = product("MIC2055516PRI4")
         assert mic["last_cost_price"] == 1450.0 and mic["current_stock"] == 10      # cost excludes VAT
+        assert stored_shop_input_vat() == "claim"                                  # remembered for next time
         assert not errors, errors
         browser.close()
 

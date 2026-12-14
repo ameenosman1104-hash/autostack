@@ -84,6 +84,10 @@ class ReviewDraft(BaseModel):
     supplier_charges_vat: StrictBool | None = None
     # The user checked VAT the scan could not read directly (see needs_vat_confirmation). Cleared on VAT edits.
     vat_confirmed: StrictBool | None = None
+    # The reviewer checked the original invoice: it shows no VAT, so VAT the scan read was a misreading.
+    scan_vat_corrected: StrictBool | None = None
+    # Whether the business claims back the VAT on this purchase. When it cannot, stock costs include the VAT.
+    input_vat_recoverable: StrictBool | None = None
     items: list[ReviewLine] = Field(max_length=200)
 
     @field_validator("subtotal", "vat", "invoice_total", "discount", "discount_vat", "default_vat_rate", mode="before")
@@ -203,6 +207,15 @@ def _initial(invoice):
     return detect_vat(draft, source)
 
 
+INPUT_VAT_SETTING = "supplier_input_vat"
+
+
+def shop_input_vat_recoverable(conn):
+    """The shop's last answer to "do you claim back VAT on purchases?": True, False or None (never answered)."""
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (INPUT_VAT_SETTING,)).fetchone()
+    return {"claim": True, "no_claim": False}.get(row["value"] if row else None)
+
+
 def _context(conn, invoice, draft):
     products = _products(conn)
     by_id = {p["id"]: p for p in products}
@@ -279,7 +292,8 @@ def _context(conn, invoice, draft):
             "source_flags": source.get("review_flags", []), "duplicate_ids": duplicates,
             "estimated_purchase_cost": str(estimate.quantize(Decimal("0.01"))), "cost_is_complete": complete,
             "currency": source.get("currency"), "status": invoice["status"], "invoice_id": invoice["id"],
-            "scanned_vat": None if printed_vat is None else str(printed_vat)}
+            "scanned_vat": None if printed_vat is None else str(printed_vat),
+            "shop_input_vat_recoverable": shop_input_vat_recoverable(conn)}
 
 
 def load_review(tenant_id, invoice_id):

@@ -82,10 +82,23 @@
     info.expectedVat = Math.round(expected * 100 + 1e-7) / 100; info.ready = true;
     return {lines: result, info};
   }
-  function finalUnit(item, share) {
+  // Input VAT: when the business cannot claim the VAT back, stock costs include it (mirrors allocate_discount).
+  const recoverable = () => state.draft.input_vat_recoverable ?? state.shop_input_vat_recoverable ?? null;
+  const vatInCost = () => recoverable() === false;
+  const vatMatters = () => state.draft.items.some(item => item.match_type !== 'service' && (amount(item.vat) || 0) > 0);
+  // Stock cost of the whole line: excluding VAT, less its discount share; plus its VAT (less the VAT on its
+  // discount share) when that VAT cannot be claimed back.
+  function lineStockCost(item, mine) {
     const qty = amount(item.quantity), cost = amount(item.unit_cost);
-    if (qty === null || cost === null || qty <= 0) return null;
-    return Math.round((cost - share / qty) * 10000) / 10000;
+    if (qty === null || cost === null) return null;
+    let value = qty * cost - mine.share;
+    if (vatInCost()) {const vat = amount(item.vat); if (vat === null) return null; value += vat - mine.shareVat;}
+    return value;
+  }
+  function finalUnit(item, mine) {
+    const qty = amount(item.quantity), total = lineStockCost(item, mine);
+    if (qty === null || total === null || qty <= 0) return null;
+    return Math.round(total / qty * 10000) / 10000;
   }
   const fmtCost = value => Number(value).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 4});
 
@@ -195,9 +208,13 @@
     const hint = !basisKnown() ? '' : noVat() ? 'no VAT' : includeVat() ? 'incl. VAT' : 'excl. VAT';
     $('unit-head').replaceChildren(document.createTextNode('Unit price '), node('span', 'ir-hint', hint));
     $('total-head').replaceChildren(document.createTextNode('Line total '), node('span', 'ir-hint', hint));
-    const scanned = amount(state.scanned_vat), option = $('line_totals_include_vat').querySelector('option[value="none"]');
-    option.disabled = !!scanned && !noVat();
-    option.textContent = scanned ? `No VAT charged (invoice shows VAT ${fmt(scanned)})` : 'No VAT charged';
+    // The scan read VAT, yet the invoice is marked as charging none: allowed only once the reviewer confirms the
+    // original shows no VAT. Every figure must still reconcile with VAT at 0.
+    const scanned = amount(state.scanned_vat), fix = $('scan-correction');
+    fix.hidden = !(noVat() && scanned);
+    fix.querySelector('span').textContent = `The original invoice shows no VAT: the scan misread VAT of ${fmt(scanned || 0)}. Correct the invoice VAT and total below to match the original.`;
+    $('scan_vat_corrected').checked = state.draft.scan_vat_corrected === true;
+    syncInput($('input_vat_recoverable'), recoverable() === null ? '' : String(recoverable()));
   }
   function renderUnit(index, alloc) {
     const item = state.draft.items[index], {row, detail} = lines[index];
@@ -207,7 +224,7 @@
     row.querySelector('[data-field="line_total"]').closest('td').dataset.label = 'Line total' + hint;
     input.setAttribute('aria-label', 'Unit price' + hint);
     syncInput(input, item.unit_price);
-    const final = finalUnit(item, alloc.lines[index].share);
+    const final = finalUnit(item, alloc.lines[index]);
     alt.textContent = item.match_type === 'service' || amount(item.unit_price) === null ? ''
       : final === null ? (includeVat() ? 'Stock cost: needs the line VAT' : '') : 'Stock cost ' + fmtCost(final);
     const total = amount(item.line_total), vat = amount(item.vat), net = netOf(item);
@@ -294,11 +311,13 @@
     detail.querySelector('.stock-current').textContent = item.match_type === 'service' ? 'Non-stock' : current === null ? 'Choose a product' : current;
     detail.querySelector('.stock-add').textContent = item.match_type === 'service' ? 'Nothing' : qty === null ? 'Missing quantity' : qty;
     detail.querySelector('.stock-after').textContent = item.match_type === 'service' ? 'Unchanged' : after === null ? 'Not available' : after;
-    detail.querySelector('.line-estimate').textContent = qty === null || cost === null ? 'Missing quantity or unit cost' : fmt(qty * cost);
+    const lineCost = lineStockCost(item, {share: 0, shareVat: 0});
+    detail.querySelector('.line-estimate-label').textContent = vatInCost() ? 'Stock cost incl. VAT' : 'Stock cost excl. VAT';
+    detail.querySelector('.line-estimate').textContent = lineCost === null ? 'Missing quantity, unit price or VAT' : fmt(lineCost);
     const discounted = alloc.info.discount > 0;
     detail.querySelector('.line-discount').textContent = !discounted ? 'No discount' : !state.draft.discount_scope ? 'Choose what it applies to'
       : !mine.eligible ? 'Not discounted' : '-' + fmt(mine.share);
-    const final = finalUnit(item, mine.share);
+    const final = finalUnit(item, mine);
     detail.querySelector('.line-final').textContent = final === null ? 'Not available' : fmtCost(final) + (item.match_type === 'service' ? ' (not a stock cost)' : '');
     const disc = row.querySelector('.ir-disc');
     disc.hidden = state.draft.discount_scope !== 'selected';
@@ -379,7 +398,8 @@
     calc('calc-total', calcSub === null || calcVat === null ? null : calcSub + calcVat, total);
     renderVatStatus(basisKnown() && calcVat !== null && vat !== null && near(calcVat, vat) && !state.draft.items.some(vatProblem));
     if (state.draft.supplier_charges_vat === false && (vat || vats.some(v => v) || discountVat)) add(false, 'No VAT is charged on this invoice, but some VAT amounts are not 0.');
-    if (noVat() && amount(state.scanned_vat)) add(false, `The invoice shows VAT of ${fmt(amount(state.scanned_vat))}, so it cannot be marked as No VAT charged. Choose whether prices include or exclude VAT.`);
+    if (noVat() && amount(state.scanned_vat) && state.draft.scan_vat_corrected !== true) add(false, `The scan read VAT of ${fmt(amount(state.scanned_vat))}. Tick that the original invoice shows no VAT, or choose whether prices include or exclude VAT.`);
+    if (vatMatters() && recoverable() === null) add(false, 'Choose whether your business claims back the VAT (Stock cost, above).');
     if (subtotal === null || vat === null || total === null) add(null, 'Subtotal, VAT and total: some values are missing.');
     else add(near(subtotal + vat, total), near(subtotal + vat, total) ? `Subtotal plus VAT equals the invoice total (${fmt(total)}).` : `Subtotal plus VAT is ${fmt(subtotal + vat)}, but the invoice total is ${fmt(total)}.`);
   }
@@ -389,12 +409,13 @@
     const alloc = allocation();
     state.draft.items.forEach((item, index) => {
       if (item.match_type === 'service') return;  // non-stock lines never become stock cost
-      const qty = amount(item.quantity), cost = amount(item.unit_cost);
-      if (qty === null || cost === null) complete = false; else estimate += qty * cost - alloc.lines[index].share;
+      const cost = lineStockCost(item, alloc.lines[index]);
+      if (cost === null) complete = false; else estimate += cost;
     });
     const discount = alloc.info.ready ? alloc.info.discount : 0;
     $('purchase-estimate').textContent = 'Stock cost ' + (state.currency ? state.currency + ' ' : '') + fmt(estimate);
-    $('estimate-note').textContent = (complete ? 'Preview only' : 'Partial: some costs missing') + (discount ? ' · after discount' : '');
+    $('estimate-note').textContent = (complete ? 'Preview only' : 'Partial: some costs missing') + (discount ? ' · after discount' : '') +
+      (!vatMatters() ? '' : vatInCost() ? ' · incl. VAT' : recoverable() === true ? ' · excl. VAT' : ' · choose if VAT is claimed back');
   }
 
   function renderWarnings() {
@@ -599,6 +620,12 @@
     applyDate(loaded, true);
     if (dateError && loaded) $('invoice_date').value = loaded;
   }
+  $('scan_vat_corrected').addEventListener('change', event => {state.draft.scan_vat_corrected = event.target.checked ? true : null; changed(); render();});
+  $('input_vat_recoverable').addEventListener('change', event => {
+    state.draft.input_vat_recoverable = event.target.value === '' ? null : event.target.value === 'true';
+    changed(); render();
+  });
+  if (state.draft.input_vat_recoverable == null && state.shop_input_vat_recoverable != null) state.draft.input_vat_recoverable = state.shop_input_vat_recoverable;
   $('vat_confirmed').addEventListener('change', event => {state.draft.vat_confirmed = event.target.checked ? true : null; changed(); render();});
   const pick = (from, keys) => Object.fromEntries(keys.map(key => [key, from[key] ?? null]));
   const NO_VAT_DRAFT = ['default_vat_rate', 'default_vat_rate_source', 'discount_vat', 'discount_vat_source'];
@@ -609,12 +636,6 @@
     vatTouched();
     draft.line_totals_include_vat_source = value === '' ? null : 'manual';
     if (value === 'none') {
-      if (amount(state.scanned_vat)) {  // never used to hide VAT printed on the invoice
-        event.target.value = draft.line_totals_include_vat === true ? 'true' : draft.line_totals_include_vat === false ? 'false' : '';
-        $('review-message').className = 'review-message-error';
-        $('review-message').textContent = `The invoice shows VAT of ${fmt(amount(state.scanned_vat))}, so it cannot be marked as No VAT charged.`;
-        return;
-      }
       // Supplier charges no VAT: prices stay as entered and every VAT figure is 0. The previous VAT settings are
       // kept so choosing include or exclude VAT again restores them.
       if (!noVat()) beforeNoVat = JSON.parse(JSON.stringify({draft: pick(draft, NO_VAT_DRAFT), items: draft.items.map(item => pick(item, NO_VAT_LINE))}));
@@ -637,6 +658,7 @@
         }
         beforeNoVat = null;
         draft.supplier_charges_vat = null;
+        draft.scan_vat_corrected = null;
       }
       draft.line_totals_include_vat = value === '' ? null : value === 'true';
       draft.items.forEach(item => recalc(item, false));

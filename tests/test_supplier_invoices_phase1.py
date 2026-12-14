@@ -41,6 +41,9 @@ def auth_headers(client):
                     VALUES (10, 'Test Shop', 'testuser', 'not-a-real-password')""")
     conn.commit()
     conn.close()
+    # The test shop is VAT-registered: it claims input VAT back, so stock costs exclude VAT.
+    from app.tenant_db import save_setting
+    save_setting(10, "supplier_input_vat", "claim")
     with client.session_transaction() as session:
         session["_user_id"] = "10"
         session["_fresh"] = True

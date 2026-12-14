@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/supplier-invoice-review.css', v='vat-4') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/supplier-invoice-review.css', v='vat-5') }}">
 <div class="invoice-review">
   <form id="review-form" novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -63,7 +63,15 @@
                 <p class="ir-vat-status-text mb-0"></p>
                 <ul class="ir-vat-reasons small mb-1"></ul>
                 <label class="ir-vat-confirm" hidden><input type="checkbox" class="form-check-input" id="vat_confirmed"> VAT checked against the invoice</label>
+                <label class="ir-vat-confirm ir-scan-fix" id="scan-correction" hidden><input type="checkbox" class="form-check-input" id="scan_vat_corrected"> <span></span></label>
               </div>
+              <label class="ir-total-row ir-scope-row">Stock cost
+                <select class="form-select form-select-sm" id="input_vat_recoverable" title="Can your business claim this VAT back (VAT-registered)?">
+                  <option value="">Choose…</option>
+                  <option value="true">Excl. VAT (we claim VAT back)</option>
+                  <option value="false">Incl. VAT (we can't claim VAT back)</option>
+                </select>
+              </label>
               <label class="ir-total-row">Discount <span class="ir-hint">excl. VAT</span><input class="form-control form-control-sm" id="discount" name="discount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="None" value="{{ state.draft.discount if state.draft.discount is not none else '' }}"></label>
               <label class="ir-total-row ir-scope-row">Discount applies to
                 <select class="form-select form-select-sm" id="discount_scope">
@@ -129,7 +137,7 @@
             <div><dt>Current stock</dt><dd class="stock-current"></dd></div>
             <div><dt>To add</dt><dd class="stock-add"></dd></div>
             <div><dt>Projected stock</dt><dd class="stock-after"></dd></div>
-            <div><dt>Stock cost excl. VAT</dt><dd class="line-estimate"></dd></div>
+            <div><dt class="line-estimate-label">Stock cost excl. VAT</dt><dd class="line-estimate"></dd></div>
             <div><dt>Discount allocated</dt><dd class="line-discount"></dd></div>
             <div><dt>Stock cost per unit</dt><dd class="line-final"></dd></div>
           </dl>
@@ -155,5 +163,5 @@
 {% block scripts %}
 <script id="review-state" type="application/json">{{ state|tojson }}</script>
 <script>window.invoiceReviewUrls = {save: {{ url_for('supplier_invoices.save_review_draft', invoice_id=state.invoice_id)|tojson }}, products: {{ url_for('supplier_invoices.search_review_products')|tojson }}};</script>
-<script src="{{ url_for('static', filename='js/supplier-invoice-review.js', v='vat-4') }}" defer></script>
+<script src="{{ url_for('static', filename='js/supplier-invoice-review.js', v='vat-5') }}" defer></script>
 {% endblock %}
