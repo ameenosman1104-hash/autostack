@@ -6,6 +6,7 @@ Every upload is checked by decoding it (the file name and browser type are not t
 at most 1920 x 1080 and stripped of metadata such as GPS location.
 """
 import hashlib
+import json
 from io import BytesIO
 
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -17,6 +18,7 @@ MAX_PIXELS = 40_000_000          # refuse decompression bombs before decoding
 MAX_SIZE = (1920, 1080)
 FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+MAX_PENDING = 10                 # uploaded but not (yet) used by a saved slide
 
 
 class CarouselImageError(ValueError):
@@ -76,10 +78,25 @@ def save_image(tid, data, filename=""):
         image_id = conn.execute(
             "INSERT INTO carousel_images (content, mime, width, height, sha256) VALUES (?,?,?,?,?)",
             (content, mime, width, height, hashlib.sha256(content).hexdigest())).lastrowid
+        _bound_pending(conn)
         conn.commit()
         return {"id": image_id, "width": width, "height": height, "bytes": len(content)}
     finally:
         conn.close()
+
+
+def _bound_pending(conn):
+    """Keep at most MAX_PENDING images that no saved slide uses (the newest), so repeated uploads or cancelled edits
+    can never accumulate. Images used by the saved carousel are never deleted here."""
+    row = conn.execute("SELECT value FROM settings WHERE key='carousel_slides'").fetchone()
+    try:
+        used = [s["image_id"] for s in json.loads(row["value"]) if isinstance(s.get("image_id"), int)] if row and row["value"] else []
+    except (ValueError, TypeError, AttributeError):
+        used = []
+    used = used or [0]           # ids start at 1; "NOT IN (NULL)" would match nothing
+    marks = ",".join("?" * len(used))
+    conn.execute(f"""DELETE FROM carousel_images WHERE id NOT IN ({marks}) AND id NOT IN (
+        SELECT id FROM carousel_images WHERE id NOT IN ({marks}) ORDER BY id DESC LIMIT ?)""", [*used, *used, MAX_PENDING])
 
 
 def get_image(tid, image_id):

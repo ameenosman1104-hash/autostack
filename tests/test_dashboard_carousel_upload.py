@@ -155,6 +155,31 @@ def test_replace_and_remove_clean_up_old_images(admin):
     assert json.loads(get_setting(TID, "carousel_slides")) == []
 
 
+def stored_ids():
+    from app.tenant_db import get_conn
+    conn = get_conn(TID)
+    ids = [row[0] for row in conn.execute("SELECT id FROM carousel_images ORDER BY id")]
+    conn.close()
+    return ids
+
+
+def test_unsaved_uploads_are_bounded_with_no_saved_carousel(admin):
+    pending = [upload(admin, image_bytes()).json["id"] for _ in range(13)]
+    assert stored_ids() == pending[-10:]
+
+
+def test_unsaved_uploads_are_bounded_and_saved_images_kept(admin):
+    """Repeated uploads or cancelled edits keep only the 10 newest unsaved images; saved slides are never touched."""
+    saved = upload(admin, image_bytes()).json["id"]
+    save_slides(admin, image_1=str(saved), title_1="Saved")
+    pending = [upload(admin, image_bytes("PNG"), "p.png", "image/png").json["id"] for _ in range(15)]
+    assert stored_ids() == [saved, *pending[-10:]]
+    assert admin.get(f"/carousel/images/{saved}").status_code == 200
+    assert admin.get(f"/carousel/images/{pending[0]}").status_code == 404
+    save_slides(admin, image_1=str(pending[-1]), title_1="Newest")             # the newest upload is still usable
+    assert json.loads(get_setting(TID, "carousel_slides"))[0]["image_id"] == pending[-1]
+
+
 def test_upload_wins_over_a_url_and_unknown_ids_are_ignored(admin):
     image_id = upload(admin, image_bytes()).json["id"]
     save_slides(admin, image_1=str(image_id), url_1="https://example.com/old.jpg", image_2="999", url_2="")
