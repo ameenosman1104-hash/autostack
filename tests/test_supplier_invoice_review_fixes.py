@@ -1,0 +1,251 @@
+"""Live-testing fixes: VAT-inclusive unit prices, stale VAT after clearing a VAT %, and printed invoice dates.
+
+Every invoice here uses the extraction format from before 1925f44 (no VAT %, treatment or VAT-charged fields, and the
+date kept as printed), as stored for invoices scanned before that release."""
+import threading
+
+import pytest
+from playwright.sync_api import expect, sync_playwright
+from werkzeug.security import generate_password_hash
+from werkzeug.serving import make_server
+
+import tests.supplier_invoice_samples as samples
+from tests.test_supplier_invoices_phase1 import app, client, auth_headers  # noqa: F401
+from tests.supplier_invoice_samples import TID, _line
+from tests.test_supplier_invoice_service_discount import preview, product, review, save
+from app.services.supplier_invoice_review import ReviewError, normalise_date
+
+
+def old_scan(number, items, subtotal, vat, total, inclusive, printed_date="13 December 2026"):
+    return {"supplier_name": "Durun Tyre Distributors", "invoice_number": number, "invoice_date": printed_date,
+            "subtotal": subtotal, "vat": vat, "invoice_total": total, "currency": "ZAR", "page_count": 1,
+            "line_totals_include_vat": inclusive, "items": items, "warnings": [], "review_flags": []}
+
+
+def michelin(qty, unit, total, vat):
+    return _line("MIC2055516PRI4", "Michelin Primacy 4 205/55R16 91V", "Michelin", "205/55R16", "Primacy 4", qty, unit, total, vat)
+
+
+def unprinted_vat_scan():
+    """The reported case: R5,800 line, no VAT read per line or in total, VAT basis not read."""
+    return old_scan("DT-90001", [michelin(4, 1450.00, 5800.00, None)], 5800.00, None, None, None)
+
+
+def inclusive_scan():
+    """VAT-inclusive invoice: printed unit price R1,667.50 incl. VAT, line R6,670 incl. R870 VAT."""
+    return old_scan("DT-90002", [michelin(4, 1667.50, 6670.00, 870.00)], 5800.00, 870.00, 6670.00, True)
+
+
+def create(client, data):
+    """Upload with a drawable image; store exactly the old-format extraction."""
+    filled = {**data, "vat": data["vat"] or 0.0, "invoice_total": data["invoice_total"] or data["subtotal"],
+              "items": [{**i, "vat": i["vat"] or 0.0} for i in data["items"]]}
+    draw = samples.invoice_png
+    samples.invoice_png = lambda _: draw(filled)
+    try:
+        return samples.create(client, data)
+    finally:
+        samples.invoice_png = draw
+
+
+# ── Dates ───────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("printed, iso", [
+    ("13 December 2026", "2026-12-13"), ("13 Dec 2026", "2026-12-13"), ("13th December 2026", "2026-12-13"),
+    ("December 13, 2026", "2026-12-13"), ("13-Dec-26", "2026-12-13"), ("13/12/2026", "2026-12-13"),
+    ("2026/12/13", "2026-12-13"), ("2026-12-13", "2026-12-13"), ("13.12.2026", "2026-12-13"), ("7/7/2026", "2026-07-07")])
+def test_unambiguous_printed_dates_normalise(printed, iso):
+    assert normalise_date(printed) == iso
+
+
+@pytest.mark.parametrize("printed, message", [("05/06/2026", "could be read two ways"), ("31/02/2026", "not a real date"),
+                                              ("next Tuesday", "not recognised")])
+def test_ambiguous_or_invalid_dates_are_not_guessed(printed, message):
+    with pytest.raises(ValueError, match=message):
+        normalise_date(printed)
+
+
+def test_previously_scanned_printed_date_is_normalised_for_review(app, client, auth_headers):
+    iid = create(client, unprinted_vat_scan())
+    assert review(client, iid)["invoice_date"] == "2026-12-13"
+    ambiguous = create(client, {**unprinted_vat_scan(), "invoice_number": "DT-90009", "invoice_date": "05/06/2026"})
+    assert review(client, ambiguous)["invoice_date"] == "05/06/2026"          # left as printed for the user to choose
+
+
+def test_server_still_only_saves_iso_dates(app, client, auth_headers):
+    iid = create(client, unprinted_vat_scan())
+    draft = review(client, iid)
+    draft["invoice_date"] = "13 December 2026"
+    response = save(client, iid, draft)
+    assert response.status_code == 400 and "YYYY-MM-DD" in response.json["error"]
+
+
+# ── No stray VAT rate on previously scanned invoices ────────────────────────
+
+def test_previously_scanned_invoice_gets_no_invented_rate(app, client, auth_headers):
+    draft = review(client, create(client, unprinted_vat_scan()))
+    assert draft["default_vat_rate"] is None
+    assert draft["line_totals_include_vat"] is False and draft["line_totals_include_vat_source"] == "detected"
+    assert draft["items"][0]["vat"] is None and draft["items"][0]["vat_rate"] is None
+
+
+def test_vat_calculated_from_a_removed_rate_cannot_be_confirmed(app, client, auth_headers):
+    """A draft saved with the stray value (VAT calculated at 1%, VAT % since cleared) is stopped, not confirmed."""
+    data = old_scan("DT-90003", [michelin(4, 1450.00, 5800.00, None)], 5742.57, 57.43, 5800.00, True, "2026-12-13")
+    iid = create(client, data)
+    draft = review(client, iid)
+    draft["items"][0].update(vat="57.43", vat_source="calculated", vat_rate=None, vat_rate_source=None,
+                             unit_cost="1435.6425", match_type="existing", matched_product_id=21)
+    draft["vat_confirmed"] = True
+    assert save(client, iid, draft).status_code == 200
+    with pytest.raises(ReviewError, match="calculated from a VAT % that is no longer set"):
+        preview(app, iid)
+    assert product("MIC2055516PRI4")["current_stock"] == 6
+
+
+# ── In Chrome ───────────────────────────────────────────────────────────────
+
+PASSWORD = "review-fixes-browser-password"
+
+
+@pytest.fixture
+def live(app, client, auth_headers):
+    from app.main_db import get_conn as main_conn
+    conn = main_conn()
+    conn.execute("UPDATE tenants SET password_hash=? WHERE id=?", (generate_password_hash(PASSWORD), TID))
+    conn.commit(); conn.close()
+    ids = {"unprinted": create(client, unprinted_vat_scan()), "inclusive": create(client, inclusive_scan()),
+           "ambiguous": create(client, {**unprinted_vat_scan(), "invoice_number": "DT-90004", "invoice_date": "05/06/2026"})}
+    app.config.update(WTF_CSRF_ENABLED=True)
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield {"base": f"http://127.0.0.1:{server.server_port}", "client": client, **ids}
+    server.shutdown()
+
+
+def _open(p, live):
+    try:
+        browser = p.chromium.launch(channel="chrome", headless=True)
+    except Exception:
+        browser = p.chromium.launch(headless=True)
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(live["base"] + "/login")
+    page.fill('input[name="username"]', "testuser"); page.fill('input[name="password"]', PASSWORD)
+    page.click('button[type="submit"]'); page.wait_for_load_state()
+    return browser, page, errors
+
+
+def test_reported_issues_on_a_previously_scanned_invoice(live):
+    with sync_playwright() as p:
+        browser, page, errors = _open(p, live)
+        page.goto(f"{live['base']}/suppliers/invoices/{live['unprinted']}/review")
+        row = page.locator(".ir-row").first
+        unit, alt, vat_field, rate_field = (row.locator(".unit-price"), row.locator(".ir-unit-alt"),
+                                            page.locator('.ir-detail [data-field="vat"]'), page.locator('.ir-detail [data-field="vat_rate"]'))
+        # 3. The printed date is shown readably and saved as YYYY-MM-DD.
+        expect(page.locator("#invoice_date")).to_have_value("13 Dec 2026")
+        # 1. Labels follow the VAT basis.
+        expect(page.locator("#unit-head")).to_have_text("Unit cost excl. VAT")
+        page.select_option("#line_totals_include_vat", "true")
+        expect(page.locator("#unit-head")).to_have_text("Unit price incl. VAT")
+        expect(page.locator("#total-head")).to_have_text("Line total incl. VAT")
+        # 2. Typing 15 and deleting it one digit at a time (through "1") leaves no 1% VAT behind.
+        page.click("#default_vat_rate"); page.keyboard.type("15")
+        row.locator(".ir-expand").click()
+        expect(vat_field).to_have_value("756.52")                              # 5,800 incl. VAT at 15%
+        # The R1,450 printed unit price makes 4 × 1,450 = the inclusive total, so it included VAT: converted.
+        expect(unit).to_have_value("1450")
+        expect(alt).to_have_text("excl. VAT 1,260.87")
+        expect(row.locator(".line-check")).to_have_text("")
+        page.click("#default_vat_rate"); page.keyboard.press("End"); page.keyboard.press("Backspace"); page.keyboard.press("Backspace")
+        expect(page.locator("#default_vat_rate")).to_have_value("")
+        expect(vat_field).to_have_value("")
+        expect(rate_field).to_have_value("")
+        expect(unit).to_have_value("1450")                                    # back to the printed price
+        expect(alt).to_have_text("Set the VAT % to convert")
+        expect(row.locator(".line-check")).not_to_contain_text("5,742.57")
+        # Exclusive: the same figures are the cost excluding VAT; VAT is added, never taken out.
+        page.select_option("#line_totals_include_vat", "false")
+        expect(page.locator("#unit-head")).to_have_text("Unit cost excl. VAT")
+        page.fill("#default_vat_rate", "15")
+        expect(vat_field).to_have_value("870.00")
+        expect(unit).to_have_value("1450")
+        expect(alt).to_have_text("")
+        # Switching modes back and forth keeps the printed price as the anchor.
+        page.select_option("#line_totals_include_vat", "true")
+        expect(vat_field).to_have_value("756.52")
+        expect(alt).to_have_text("excl. VAT 1,260.87")
+        page.select_option("#line_totals_include_vat", "false")
+        expect(vat_field).to_have_value("870.00")
+        expect(alt).to_have_text("")
+        # Individual VAT % override, then clearing it: no stale VAT.
+        rate_field.fill("14")
+        expect(vat_field).to_have_value("812.00")
+        rate_field.fill("")
+        expect(vat_field).to_have_value("")
+        rate_field.fill("15")
+        expect(vat_field).to_have_value("870.00")
+        # Save works with the printed date.
+        page.click("#save-review")
+        expect(page.locator("#review-message")).to_have_text("Draft saved. Stock has not changed.")
+        expect(page.locator("#invoice_date")).to_have_value("13 Dec 2026")
+        assert review(live["client"], live["unprinted"])["invoice_date"] == "2026-12-13"
+        assert review(live["client"], live["unprinted"])["items"][0]["unit_cost"] == "1450"
+        # Typed dates in other formats are normalised too.
+        page.fill("#invoice_date", "14/12/2026"); page.locator("#invoice_date").blur()
+        expect(page.locator("#invoice_date")).to_have_value("14 Dec 2026")
+        page.click("#save-review")
+        expect(page.locator("#review-message")).to_have_text("Draft saved. Stock has not changed.")
+        assert review(live["client"], live["unprinted"])["invoice_date"] == "2026-12-14"
+        assert not errors, errors
+        browser.close()
+
+
+def test_ambiguous_date_is_asked_for_not_guessed(live):
+    with sync_playwright() as p:
+        browser, page, errors = _open(p, live)
+        page.goto(f"{live['base']}/suppliers/invoices/{live['ambiguous']}/review")
+        expect(page.locator("#invoice_date")).to_have_value("05/06/2026")
+        expect(page.locator("#date-note")).to_have_text("05/06/2026 could be 5 Jun or 6 May. Type it like 5 Jun 2026.")
+        page.click("#save-review")
+        expect(page.locator("#review-message")).to_contain_text("Check the invoice date")
+        page.fill("#invoice_date", "5 Jun 2026"); page.locator("#invoice_date").blur()
+        expect(page.locator("#date-note")).to_be_hidden()
+        page.click("#save-review")
+        expect(page.locator("#review-message")).to_have_text("Draft saved. Stock has not changed.")
+        assert review(live["client"], live["ambiguous"])["invoice_date"] == "2026-06-05"
+        assert not errors, errors
+        browser.close()
+
+
+def test_vat_inclusive_invoice_confirms_at_the_cost_excluding_vat(live):
+    with sync_playwright() as p:
+        browser, page, errors = _open(p, live)
+        page.goto(f"{live['base']}/suppliers/invoices/{live['inclusive']}/review")
+        row = page.locator(".ir-row").first
+        expect(page.locator("#unit-head")).to_have_text("Unit price incl. VAT")
+        expect(page.locator("#default_vat_rate")).to_have_value("15.00")           # from 870 on 5,800
+        expect(row.locator(".unit-price")).to_have_value("1667.5")                 # as printed
+        expect(row.locator(".ir-unit-alt")).to_have_text("excl. VAT 1,450.00")
+        expect(page.locator("#review-message")).to_have_text("Line 1: the unit price included VAT, so the cost excluding VAT was worked out from it.")
+        expect(row.locator(".line-check")).to_have_text("")
+        expect(page.locator("#reconciliation .is-bad")).to_have_count(0)
+        # Entering a VAT-inclusive unit price converts it.
+        row.locator(".unit-price").fill("1667.50")
+        expect(row.locator(".ir-unit-alt")).to_have_text("excl. VAT 1,450.00")
+        row.locator(".match-toggle").click()
+        page.locator(".ir-detail").first.locator(".match-candidate").filter(has_text="MIC2055516PRI4").click()
+        page.click("#save-review")
+        expect(page.locator("#review-message")).to_have_text("Draft saved. Stock has not changed.")
+        saved = review(live["client"], live["inclusive"])
+        assert saved["items"][0]["unit_cost"] == "1450" and saved["invoice_date"] == "2026-12-13"
+        page.click("#open-confirmation"); page.wait_for_load_state()
+        page.check("#explicit-confirmation")
+        page.click("#confirm-form button[type=submit]")
+        expect(page.locator("#confirmation-message")).to_contain_text("Stock added successfully")
+        mic = product("MIC2055516PRI4")
+        assert mic["last_cost_price"] == 1450.0 and mic["current_stock"] == 10      # cost excludes VAT
+        assert not errors, errors
+        browser.close()

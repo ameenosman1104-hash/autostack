@@ -96,12 +96,51 @@ class ReviewDraft(BaseModel):
     @field_validator("invoice_date")
     @classmethod
     def valid_date(cls, value):
+        # Saved drafts keep the strict format; the review screen converts friendly dates before sending them.
         if value is None or value == "":
             return None
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
             raise ValueError("Date must use YYYY-MM-DD")
         date.fromisoformat(value)
         return value
+
+
+MONTHS = {name: number for number, names in enumerate((
+    ("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",), ("jun", "june"),
+    ("jul", "july"), ("aug", "august"), ("sep", "sept", "september"), ("oct", "october"), ("nov", "november"),
+    ("dec", "december")), start=1) for name in names}
+
+
+def normalise_date(value):
+    """Return YYYY-MM-DD for an unambiguous invoice date such as "13 December 2026", "13/12/2026" or "2026/12/13".
+
+    Numeric dates where both day and month could be 12 or less (05/06/2026) are refused rather than guessed; the
+    review screen asks the user to choose them."""
+    text = re.sub(r"\s+", " ", str(value).strip().replace(",", " ")).strip()
+    text = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", text, flags=re.IGNORECASE)
+    year = month = day = None
+    if m := re.fullmatch(r"(\d{4})[-/. ](\d{1,2})[-/. ](\d{1,2})", text):
+        year, month, day = map(int, m.groups())
+    elif m := re.fullmatch(r"(\d{1,2})[-/. ]([A-Za-z]{3,9})\.?[-/. ](\d{2}|\d{4})", text):
+        day, month, year = int(m[1]), MONTHS.get(m[2].casefold()), int(m[3])
+    elif m := re.fullmatch(r"([A-Za-z]{3,9})\.? (\d{1,2}) (\d{2}|\d{4})", text):
+        month, day, year = MONTHS.get(m[1].casefold()), int(m[2]), int(m[3])
+    elif m := re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})", text):
+        first, second, year = map(int, m.groups())
+        if first > 12 >= second or first == second:
+            day, month = first, second
+        elif second > 12 >= first:
+            day, month = second, first
+        else:
+            raise ValueError(f"The date {value} could be read two ways; choose the invoice date")
+    if month is None or year is None:
+        raise ValueError(f"The date {value} was not recognised; enter it like 13 Dec 2026")
+    if year < 100:
+        year += 2000
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        raise ValueError(f"The date {value} is not a real date") from None
 
 
 def _invoice(conn, invoice_id):
@@ -146,6 +185,12 @@ def matches(products, query="", **hints):
 def _initial(invoice):
     source = json.loads(invoice["extracted_json"])
     draft = {key: source.get(key) for key in ("supplier_name", "invoice_number", "invoice_date", "subtotal", "vat", "invoice_total")}
+    # Scans keep a printed date ("13 December 2026") when they cannot safely reformat it; normalise it when it is
+    # unambiguous. Anything else stays as printed and the review screen asks for the date.
+    try:
+        draft["invoice_date"] = normalise_date(draft["invoice_date"]) if draft["invoice_date"] else None
+    except ValueError:
+        pass
     draft["line_totals_include_vat"] = source.get("line_totals_include_vat")
     draft["version"] = 0
     draft["items"] = [{**{key: item.get(key) for key in ReviewLine.model_fields

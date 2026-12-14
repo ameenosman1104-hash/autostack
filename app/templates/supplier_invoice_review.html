@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/supplier-invoice-review.css', v='vat-2') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/supplier-invoice-review.css', v='vat-3') }}">
 <div class="invoice-review">
   <form id="review-form" novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -17,7 +17,7 @@
       <div class="ir-meta">
         <label>Supplier<input class="form-control form-control-sm" id="supplier_name" name="supplier_name" maxlength="200" value="{{ state.draft.supplier_name or '' }}"></label>
         <label>Invoice no.<input class="form-control form-control-sm" id="invoice_number" name="invoice_number" maxlength="100" value="{{ state.draft.invoice_number or '' }}"></label>
-        <label>Date<input class="form-control form-control-sm" id="invoice_date" name="invoice_date" maxlength="10" placeholder="YYYY-MM-DD" inputmode="numeric" value="{{ state.draft.invoice_date or '' }}"></label>
+        <label>Date<input class="form-control form-control-sm" id="invoice_date" name="invoice_date" maxlength="40" placeholder="e.g. 13 Dec 2026" autocomplete="off" value="{{ state.draft.invoice_date or '' }}"><small class="ir-date-note" id="date-note" hidden></small></label>
         {% set no_vat = state.draft.supplier_charges_vat is sameas false %}
         <label><span class="ir-lbl">Line totals <span class="ir-src" id="basis-source"></span></span>
           <select class="form-select form-select-sm" id="line_totals_include_vat">
@@ -48,7 +48,7 @@
           <div id="line-empty" {% if state.draft['items'] %}hidden{% endif %} class="alert alert-warning py-2">No product lines were extracted. This invoice needs a new extraction before confirmation.</div>
           <table class="ir-table" aria-label="Invoice lines">
             <colgroup><col class="c-n"><col><col class="c-q"><col class="c-u"><col class="c-t"><col class="c-m"><col class="c-x"></colgroup>
-            <thead><tr><th scope="col">#</th><th scope="col">Item</th><th scope="col" class="num">Qty</th><th scope="col" class="num">Unit cost <span class="ir-hint">excl. VAT</span></th><th scope="col" class="num">Line total</th><th scope="col">Product match</th><th scope="col"><span class="visually-hidden">Details</span></th></tr></thead>
+            <thead><tr><th scope="col">#</th><th scope="col">Item</th><th scope="col" class="num">Qty</th><th scope="col" class="num" id="unit-head">Unit cost <span class="ir-hint">excl. VAT</span></th><th scope="col" class="num" id="total-head">Line total</th><th scope="col">Product match</th><th scope="col"><span class="visually-hidden">Details</span></th></tr></thead>
             <tbody id="review-lines"></tbody>
           </table>
 
@@ -102,7 +102,7 @@
     <td class="ir-n"><span class="line-number"></span></td>
     <td class="ir-item"><div class="ir-desc"></div><div class="ir-sub"></div><label class="ir-disc" hidden><input type="checkbox" class="form-check-input discount-applies"> Discount applies</label><div class="ir-disc-info"></div><div class="line-check"></div></td>
     <td class="num" data-label="Qty"><input data-field="quantity" type="number" min="0.001" max="1000000" step="0.001" inputmode="decimal" class="form-control form-control-sm" aria-label="Quantity"></td>
-    <td class="num" data-label="Unit cost"><input data-field="unit_cost" type="number" min="0" step="0.0001" inputmode="decimal" class="form-control form-control-sm" aria-label="Unit cost excluding VAT"></td>
+    <td class="num ir-unit" data-label="Unit cost"><input class="form-control form-control-sm unit-price" type="number" min="0" step="0.0001" inputmode="decimal" aria-label="Unit cost excluding VAT"><small class="ir-unit-alt"></small></td>
     <td class="num" data-label="Line total"><input data-field="line_total" type="number" min="0" step="0.01" inputmode="decimal" class="form-control form-control-sm" aria-label="Line total"></td>
     <td class="ir-match"><button type="button" class="ir-badge match-toggle"></button><div class="ir-stock"></div></td>
     <td class="ir-x"><button type="button" class="ir-expand" aria-expanded="false" aria-label="Show line details"><i class="bi bi-chevron-down"></i></button></td>
@@ -128,7 +128,7 @@
             <div><dt>Current stock</dt><dd class="stock-current"></dd></div>
             <div><dt>To add</dt><dd class="stock-add"></dd></div>
             <div><dt>Projected stock</dt><dd class="stock-after"></dd></div>
-            <div><dt>Qty × unit cost</dt><dd class="line-estimate"></dd></div>
+            <div><dt>Qty × unit cost (excl. VAT)</dt><dd class="line-estimate"></dd></div>
             <div><dt>Discount allocated</dt><dd class="line-discount"></dd></div>
             <div><dt>Final unit cost</dt><dd class="line-final"></dd></div>
           </dl>
@@ -154,5 +154,5 @@
 {% block scripts %}
 <script id="review-state" type="application/json">{{ state|tojson }}</script>
 <script>window.invoiceReviewUrls = {save: {{ url_for('supplier_invoices.save_review_draft', invoice_id=state.invoice_id)|tojson }}, products: {{ url_for('supplier_invoices.search_review_products')|tojson }}};</script>
-<script src="{{ url_for('static', filename='js/supplier-invoice-review.js', v='vat-2') }}" defer></script>
+<script src="{{ url_for('static', filename='js/supplier-invoice-review.js', v='vat-3') }}" defer></script>
 {% endblock %}

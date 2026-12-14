@@ -150,6 +150,8 @@ def line_vat_problem(item, inclusive):
     treatment = item.get("vat_treatment")
     if treatment in ("zero_rated", "exempt") and ((vat or 0) != 0 or (rate or 0) != 0):
         return f"{TREATMENTS[treatment]} items have no VAT; set the VAT % and VAT amount to 0"
+    if rate is None and vat is not None and item.get("vat_source") == "calculated":
+        return "this VAT was calculated from a VAT % that is no longer set. Enter the VAT % or the VAT amount"
     if rate is None or vat is None or inclusive is None or item.get("vat_source") == "manual":
         return None
     expected = vat_from_rate(item.get("line_total"), rate, inclusive)

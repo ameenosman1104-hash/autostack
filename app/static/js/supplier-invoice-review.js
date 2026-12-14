@@ -103,12 +103,18 @@
     if (item.vat_source === 'manual') return;
     if (!force && item.vat_source !== 'calculated') return;
     const value = vatFromRate(item.line_total, item.vat_rate);
-    if (value === null) return;
+    if (value === null) {
+      // A calculated VAT whose VAT % was removed is no longer known; never keep it (that left a stray 1% behind
+      // when "15" was deleted one digit at a time).
+      if (item.vat_source === 'calculated' && amount(item.vat_rate) === null) {item.vat = null; item.vat_source = null;}
+      return;
+    }
     item.vat = value.toFixed(2); item.vat_source = 'calculated';
   }
   function vatProblem(item) {
     const rate = amount(item.vat_rate), vat = amount(item.vat);
     if (zeroType(item) && ((vat || 0) !== 0 || (rate || 0) !== 0)) return `${item.vat_treatment === 'exempt' ? 'Exempt' : 'Zero-rated'} items have no VAT; set the VAT % and VAT amount to 0.`;
+    if (rate === null && vat !== null && item.vat_source === 'calculated') return 'This VAT was calculated from a VAT % that is no longer set. Enter the VAT % or the VAT amount.';
     if (rate === null || vat === null || item.vat_source === 'manual') return null;
     const expected = vatFromRate(item.line_total, rate);
     const tolerance = Math.max(0.02, (amount(item.quantity) || 0) * 0.005);
@@ -150,6 +156,65 @@
     else status = ['is-ok', `${summary}. ${reasons.length ? 'VAT checked by you.' : 'VAT read from the invoice and it adds up.'}`];
     box.className = 'ir-vat-status ' + status[0];
     box.querySelector('.ir-vat-status-text').textContent = status[1];
+  }
+  // ── Unit prices. The stored unit cost always excludes VAT (it becomes the stock cost price). With "Include VAT"
+  // the row shows and accepts the VAT-inclusive unit price, as printed on such invoices, and converts it.
+  const round4 = value => Math.round(value * 10000 + 1e-7) / 10000;
+  function vatFactor(item) {
+    if (!includeVat()) return 1;
+    const total = amount(item.line_total), vat = amount(item.vat);
+    if (total !== null && vat !== null && total - vat > 0 && !vatProblem(item)) return total / (total - vat);
+    const rate = amount(item.vat_rate) ?? amount(state.draft.default_vat_rate);
+    return rate === null ? null : 1 + rate / 100;
+  }
+  const priceText = value => {const r2 = round2(value); return String(Math.abs(value - r2) < 0.0005 ? r2 : round4(value));};
+  // Line index -> the printed VAT-inclusive unit price that the stored VAT-exclusive cost was worked out from.
+  const converted = new Map();
+  // A VAT-inclusive invoice prints VAT-inclusive unit prices: qty × unit price equals the inclusive line total.
+  // The cost excluding VAT is always worked out from the printed price, so it follows later VAT changes, and the
+  // printed price is restored if the VAT becomes unknown or "Include VAT" is no longer selected.
+  function convertInclusiveUnits() {
+    const notes = [];
+    state.draft.items.forEach((item, index) => {
+      const qty = amount(item.quantity), unit = amount(item.unit_cost), total = amount(item.line_total), vat = amount(item.vat);
+      const vatKnown = includeVat() && total !== null && vat !== null && vat > 0 && total - vat > 0 && !vatProblem(item);
+      if (converted.has(index)) {
+        const printed = converted.get(index);
+        const value = vatKnown ? String(round4(Number(printed) * (total - vat) / total)) : printed;
+        if (!vatKnown) converted.delete(index);
+        if (item.unit_cost !== value) {item.unit_cost = value; changed();}
+        return;
+      }
+      if (!vatKnown || qty === null || unit === null) return;
+      if (near(qty * unit, total) && !near(qty * unit, total - vat)) {
+        converted.set(index, item.unit_cost);
+        item.unit_cost = String(round4(unit * (total - vat) / total));
+        notes.push(index + 1);
+      }
+    });
+    if (notes.length) {
+      changed();
+      $('review-message').className = '';
+      $('review-message').textContent = `${notes.length === 1 ? 'Line' : 'Lines'} ${notes.join(', ')}: the unit price included VAT, so the cost excluding VAT was worked out from it.`;
+    }
+  }
+  function restoreExclusiveUnits() {
+    converted.forEach((original, index) => {state.draft.items[index].unit_cost = original;});
+    converted.clear();
+  }
+  function renderPriceHeads() {
+    const incl = includeVat(), noVat = state.draft.supplier_charges_vat === false;
+    $('unit-head').replaceChildren(document.createTextNode(incl ? 'Unit price ' : 'Unit cost '), node('span', 'ir-hint', incl ? 'incl. VAT' : noVat ? 'no VAT' : 'excl. VAT'));
+    $('total-head').replaceChildren(document.createTextNode('Line total '), node('span', 'ir-hint', !basisKnown() ? '' : incl ? 'incl. VAT' : noVat ? 'no VAT' : 'excl. VAT'));
+  }
+  function renderUnit(index) {
+    const item = state.draft.items[index], {row} = lines[index];
+    const input = row.querySelector('.unit-price'), alt = row.querySelector('.ir-unit-alt'), cell = row.querySelector('.ir-unit');
+    const incl = includeVat(), factor = vatFactor(item), unit = amount(item.unit_cost);
+    cell.dataset.label = incl ? 'Unit price incl. VAT' : 'Unit cost excl. VAT';
+    input.setAttribute('aria-label', incl ? 'Unit price including VAT' : 'Unit cost excluding VAT');
+    syncInput(input, unit === null ? '' : incl && factor !== null ? priceText(unit * factor) : item.unit_cost);
+    alt.textContent = incl && unit !== null ? (factor === null ? 'Set the VAT % to convert' : 'excl. VAT ' + fmtCost(unit)) : '';
   }
   function syncInput(input, value) {if (document.activeElement !== input) input.value = value ?? '';}
 
@@ -371,10 +436,12 @@
   }
 
   function render() {
+    convertInclusiveUnits();
     autoDiscountVat();
+    renderPriceHeads();
     renderVatHeader();
     const grouped = projected(), alloc = allocation();
-    state.draft.items.forEach((_, index) => renderLine(index, grouped, alloc));
+    state.draft.items.forEach((_, index) => {renderLine(index, grouped, alloc); renderUnit(index);});
     renderStatus(); renderTotals(alloc); renderEstimate(); renderDiscountHints(alloc);
   }
 
@@ -451,6 +518,12 @@
     }));
     detail.querySelector('.use-calculated-vat').addEventListener('click', () => {item.vat_source = 'calculated'; recalc(item, true); changed(); render();});
     row.querySelector('.discount-applies').addEventListener('change', event => {item.discount_applies = event.target.checked ? true : null; changed(); render();});
+    row.querySelector('.unit-price').addEventListener('input', event => {
+      const value = event.target.value === '' ? null : Number(event.target.value), factor = vatFactor(item);
+      item.unit_cost = value === null ? null : String(includeVat() && factor !== null ? round4(value / factor) : value);
+      converted.delete(index);
+      changed(); render();
+    });
     const searchInput = detail.querySelector('.product-search');
     searchInput.id = `product-search-${index}`;
     searchInput.addEventListener('input', () => {clearTimeout(timer); timer = setTimeout(search, 300);});
@@ -476,7 +549,7 @@
     });
   });
 
-  ['supplier_name', 'invoice_number', 'invoice_date', 'discount', 'subtotal', 'vat', 'invoice_total'].forEach(key => $(key).addEventListener('input', event => {state.draft[key] = event.target.value || null; changed(); render();}));
+  ['supplier_name', 'invoice_number', 'discount', 'subtotal', 'vat', 'invoice_total'].forEach(key => $(key).addEventListener('input', event => {state.draft[key] = event.target.value || null; changed(); render();}));
   $('discount_scope').addEventListener('change', event => {state.draft.discount_scope = event.target.value || null; changed(); render();});
   $('use-expected-vat').addEventListener('click', () => {
     const {info} = allocation();
@@ -485,12 +558,56 @@
     state.draft.discount_vat_source = 'calculated'; changed(); render();
   });
   $('discount_vat').addEventListener('input', event => {state.draft.discount_vat = event.target.value || null; state.draft.discount_vat_source = 'manual'; changed(); render();});
+  // ── Invoice date: shown as "13 Dec 2026", always sent as YYYY-MM-DD (mirrors normalise_date on the server).
+  const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const monthOf = word => {const w = word.toLowerCase(); const i = MONTHS.indexOf(w.slice(0, 3)); return i >= 0 && (w.length === 3 || 'january february march april may june july august september sept october november december'.split(' ').includes(w)) ? i + 1 : null;};
+  const monthName = m => MONTHS[m - 1][0].toUpperCase() + MONTHS[m - 1].slice(1);
+  function parseDate(raw) {
+    const text = String(raw || '').trim().replace(/,/g, ' ').replace(/\s+/g, ' ').replace(/(\d)(st|nd|rd|th)\b/gi, '$1');
+    if (!text) return {iso: null};
+    let y, m, d, match;
+    if ((match = text.match(/^(\d{4})[-/. ](\d{1,2})[-/. ](\d{1,2})$/))) [y, m, d] = match.slice(1).map(Number);
+    else if ((match = text.match(/^(\d{1,2})[-/. ]([A-Za-z]{3,9})\.?[-/. ](\d{2}|\d{4})$/))) {d = Number(match[1]); m = monthOf(match[2]); y = Number(match[3]);}
+    else if ((match = text.match(/^([A-Za-z]{3,9})\.? (\d{1,2}) (\d{2}|\d{4})$/))) {m = monthOf(match[1]); d = Number(match[2]); y = Number(match[3]);}
+    else if ((match = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/))) {
+      const [a, b] = [Number(match[1]), Number(match[2])]; y = Number(match[3]);
+      if ((a > 12 && b <= 12) || a === b) [d, m] = [a, b];
+      else if (b > 12 && a <= 12) [d, m] = [b, a];
+      else return {error: `${raw} could be ${a} ${monthName(b)} or ${b} ${monthName(a)}. Type it like 5 Jun 2026.`};
+    }
+    if (!m || !y) return {error: 'Date not recognised. Type it like 13 Dec 2026.'};
+    if (y < 100) y += 2000;
+    const check = new Date(Date.UTC(y, m - 1, d));
+    if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) return {error: `${raw} is not a real date.`};
+    return {iso: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`};
+  }
+  const friendlyDate = iso => {const [y, m, d] = iso.split('-').map(Number); return `${d} ${monthName(m)} ${y}`;};
+  let dateError = null;
+  function applyDate(raw, reformat) {
+    const result = parseDate(raw), note = $('date-note'), input = $('invoice_date');
+    dateError = result.error || null;
+    note.hidden = !dateError; note.textContent = dateError || '';
+    input.classList.toggle('is-invalid', !!dateError);
+    if (dateError) return;
+    if (state.draft.invoice_date !== result.iso) {state.draft.invoice_date = result.iso; changed();}
+    if (reformat && result.iso) input.value = friendlyDate(result.iso);
+  }
+  $('invoice_date').addEventListener('input', event => applyDate(event.target.value, false));
+  $('invoice_date').addEventListener('change', event => applyDate(event.target.value, true));
+  $('invoice_date').addEventListener('blur', event => applyDate(event.target.value, true));
+  {
+    // Scans keep the printed date when they cannot reformat it safely; show it as read, normalised when possible.
+    const loaded = state.draft.invoice_date;
+    applyDate(loaded, true);
+    if (dateError && loaded) $('invoice_date').value = loaded;
+  }
   $('vat_confirmed').addEventListener('change', event => {state.draft.vat_confirmed = event.target.checked ? true : null; changed(); render();});
   $('line_totals_include_vat').addEventListener('change', event => {
     const value = event.target.value, draft = state.draft;
     vatTouched();
     draft.line_totals_include_vat_source = value === '' ? null : 'manual';
     if (value === 'none') {
+      restoreExclusiveUnits();
       // Supplier charges no VAT: every VAT figure is 0, and inclusive or exclusive makes no difference.
       Object.assign(draft, {line_totals_include_vat: false, supplier_charges_vat: false, default_vat_rate: '0', default_vat_rate_source: 'manual'});
       draft.items.forEach(item => Object.assign(item, {vat_rate: '0', vat_rate_source: 'default', vat: '0.00', vat_source: 'calculated'}));
@@ -498,6 +615,7 @@
     } else {
       draft.line_totals_include_vat = value === '' ? null : value === 'true';
       if (draft.supplier_charges_vat === false) draft.supplier_charges_vat = null;
+      if (!draft.line_totals_include_vat) restoreExclusiveUnits();
       draft.items.forEach(item => recalc(item, false));
     }
     changed(); render();
@@ -547,6 +665,7 @@
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const button = $('save-review'), fields = $('review-fields'), message = $('review-message');
+    if (dateError) {message.textContent = 'Check the invoice date: ' + dateError; message.className = 'review-message-error'; $('invoice_date').focus(); return;}
     button.disabled = true; fields.disabled = true; message.textContent = 'Saving draft…'; message.className = '';
     try {
       const response = await fetch(window.invoiceReviewUrls.save, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': form.elements.csrf_token.value}, body: JSON.stringify(state.draft), cache: 'no-store'});

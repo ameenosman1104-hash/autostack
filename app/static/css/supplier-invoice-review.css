@@ -177,3 +177,8 @@ button.ir-chip {cursor:pointer}
 .ir-vat-reasons:empty {display:none}
 .ir-vat-confirm {display:flex;align-items:center;gap:.4rem;font-weight:600;color:var(--text-primary,#e6e6e6);cursor:pointer;min-height:1.8rem}
 .ir-vat-confirm input[type="checkbox"] {width:1.1rem!important;height:1.1rem!important;min-height:0!important;margin:0;flex:0 0 auto}
+/* Inclusive unit prices show their VAT-exclusive cost underneath; dates that could not be read show why */
+.ir-unit-alt {display:block;font-size:.66rem;line-height:1.1;color:var(--text-muted);text-align:right;margin-top:.1rem;white-space:nowrap}
+.ir-unit-alt:empty {display:none}
+.ir-date-note {color:var(--ir-bad);font-size:.7rem;line-height:1.2}
+#invoice_date.is-invalid {border-color:var(--ir-bad)}
