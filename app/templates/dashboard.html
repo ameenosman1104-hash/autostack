@@ -291,67 +291,64 @@
 
 <!-- ── Carousel Edit Modal (admin only) ─────────────────────────────────────── -->
 {% if current_user.is_admin %}
-<div class="modal fade" id="carouselModal" tabindex="-1">
-  <div class="modal-dialog modal-lg">
+<div class="modal fade" id="carouselModal" tabindex="-1" aria-labelledby="carouselModalTitle">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
     <div class="modal-content">
       <div class="modal-header" style="background:#1E293B;color:#fff;">
-        <h5 class="modal-title"><i class="bi bi-images me-2"></i>Edit Carousel Images</h5>
-        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+        <h5 class="modal-title" id="carouselModalTitle"><i class="bi bi-images me-2"></i>Edit Carousel Images</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
-      <form method="POST" action="{{ url_for('dashboard.save_carousel') }}" id="carousel-form" data-upload-url="{{ url_for('dashboard.upload_carousel_image') }}">
-<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <div class="modal-body">
-          <p class="text-muted small mb-3">
-            Choose an image from your computer or phone (JPG, PNG or WEBP, up to 5 MB; large photos are compressed
-            automatically), or paste a public image link instead. Remove both to remove that slide.
-          </p>
-          {% for i in range(1, 6) %}
-          {% set s = slides[i-1] if i <= slides|length else None %}
-          <div class="card mb-3 carousel-slide-editor" data-slide="{{ i }}" style="border:1px solid var(--bg-tertiary);">
-            <div class="card-header py-2" style="background:var(--bg-secondary);font-size:.85rem;font-weight:600;">
-              Slide {{ i }} {% if i > slides|length %}<span class="text-muted fw-normal">(optional)</span>{% endif %}
+      <div class="modal-body" id="carousel-editor" data-upload-url="{{ url_for('dashboard.upload_carousel_image') }}"
+           data-slide-url="{{ url_for('dashboard.save_carousel_slide', slot=0) }}">
+        <input type="hidden" id="carousel-csrf" value="{{ csrf_token() }}">
+        <p class="text-muted small mb-3">
+          Changes save automatically. Choose an image from your computer or phone (JPG, PNG or WEBP, up to 5 MB;
+          large photos are compressed automatically), or paste a public image link instead.
+        </p>
+        {% for i in range(1, 6) %}
+        {% set s = slide_slots.get(i) %}
+        <div class="card mb-3 carousel-slide-editor" data-slide="{{ i }}" style="border:1px solid var(--bg-tertiary);">
+          <div class="card-header py-2" style="background:var(--bg-secondary);font-size:.85rem;font-weight:600;">
+            Slide {{ i }} {% if not s %}<span class="text-muted fw-normal">(optional)</span>{% endif %}
+          </div>
+          <div class="card-body py-3">
+            <input type="hidden" class="slide-image-id" value="{{ s.image_id if s and s.image_id else '' }}">
+            <input type="file" class="slide-file d-none" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" aria-label="Image file for slide {{ i }}">
+            <div class="slide-image-row">
+              <div class="slide-preview">
+                <img class="slide-preview-img" alt="Slide {{ i }} preview" {% if s %}src="{{ s.url }}"{% else %}hidden{% endif %}>
+                <span class="slide-preview-empty" {% if s %}hidden{% endif %}><i class="bi bi-image"></i> No image</span>
+              </div>
+              <div class="slide-image-actions">
+                <button type="button" class="btn btn-sm btn-outline-primary slide-choose"><i class="bi bi-upload me-1"></i><span>{% if s %}Replace Image{% else %}Choose File{% endif %}</span></button>
+                <button type="button" class="btn btn-sm btn-outline-danger slide-remove" {% if not s %}hidden{% endif %}><i class="bi bi-trash me-1"></i>Remove Image</button>
+                <div class="slide-status small" role="status" aria-live="polite"></div>
+              </div>
             </div>
-            <div class="card-body py-3">
-              <input type="hidden" name="slide_image_{{ i }}" class="slide-image-id" value="{{ s.image_id if s and s.image_id else '' }}">
-              <input type="file" class="slide-file d-none" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" aria-label="Image file for slide {{ i }}">
-              <div class="slide-image-row">
-                <div class="slide-preview">
-                  <img class="slide-preview-img" alt="Slide {{ i }} preview" {% if s %}src="{{ s.url }}"{% else %}hidden{% endif %}>
-                  <span class="slide-preview-empty" {% if s %}hidden{% endif %}><i class="bi bi-image"></i> No image</span>
-                </div>
-                <div class="slide-image-actions">
-                  <button type="button" class="btn btn-sm btn-outline-primary slide-choose"><i class="bi bi-upload me-1"></i><span>{% if s %}Replace Image{% else %}Choose File{% endif %}</span></button>
-                  <button type="button" class="btn btn-sm btn-outline-danger slide-remove" {% if not s %}hidden{% endif %}><i class="bi bi-trash me-1"></i>Remove Image</button>
-                  <div class="slide-status small" role="status" aria-live="polite"></div>
-                </div>
+            <div class="mb-2 mt-2">
+              <label class="form-label fw-semibold" style="font-size:.82rem;">Or image URL</label>
+              <input type="url" class="form-control form-control-sm slide-url" name="slide_url_{{ i }}"
+                     value="{{ s.url if s and not s.image_id else '' }}" placeholder="https://example.com/image.jpg">
+            </div>
+            <div class="row g-2">
+              <div class="col-12 col-sm-6">
+                <label class="form-label fw-semibold" style="font-size:.82rem;">Title</label>
+                <input type="text" class="form-control form-control-sm slide-title" name="slide_title_{{ i }}" maxlength="200"
+                       value="{{ s.title if s else '' }}" placeholder="e.g. Dunlop Zone">
               </div>
-              <div class="mb-2 mt-2">
-                <label class="form-label fw-semibold" style="font-size:.82rem;">Or image URL</label>
-                <input type="url" name="slide_url_{{ i }}" class="form-control form-control-sm slide-url"
-                       value="{{ s.url if s and not s.image_id else '' }}"
-                       placeholder="https://example.com/image.jpg">
-              </div>
-              <div class="row g-2">
-                <div class="col-12 col-sm-6">
-                  <label class="form-label fw-semibold" style="font-size:.82rem;">Title</label>
-                  <input type="text" name="slide_title_{{ i }}" class="form-control form-control-sm"
-                         value="{{ s.title if s else '' }}" placeholder="e.g. Dunlop Zone">
-                </div>
-                <div class="col-12 col-sm-6">
-                  <label class="form-label fw-semibold" style="font-size:.82rem;">Subtitle / Caption</label>
-                  <input type="text" name="slide_sub_{{ i }}" class="form-control form-control-sm"
-                         value="{{ s.subtitle if s else '' }}" placeholder="e.g. Premium Tyre Solutions">
-                </div>
+              <div class="col-12 col-sm-6">
+                <label class="form-label fw-semibold" style="font-size:.82rem;">Subtitle / Caption</label>
+                <input type="text" class="form-control form-control-sm slide-sub" name="slide_sub_{{ i }}" maxlength="300"
+                       value="{{ s.subtitle if s else '' }}" placeholder="e.g. Premium Tyre Solutions">
               </div>
             </div>
           </div>
-          {% endfor %}
         </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-          <button type="submit" class="btn btn-primary" id="save-carousel"><i class="bi bi-check-lg me-1"></i>Save Carousel</button>
-        </div>
-      </form>
+        {% endfor %}
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+      </div>
     </div>
   </div>
 </div>
@@ -360,6 +357,7 @@
 <style>
 .carousel-edit-bar {background:var(--bg-secondary);padding:.5rem 1rem;border:1px solid var(--bg-tertiary);border-radius:0 0 12px 12px;margin-top:-1.5rem}
 @media (max-width:768px) {.carousel-edit-bar {margin-top:0;border-radius:12px}}  /* phones hide the carousel itself */
+#carouselModal .modal-body {overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .slide-image-row {display:flex;gap:.75rem;align-items:center;flex-wrap:wrap}
 .slide-preview {width:180px;height:72px;border-radius:6px;overflow:hidden;background:var(--bg-primary);border:1px solid var(--bg-tertiary);display:flex;align-items:center;justify-content:center;flex:0 0 auto}
 .slide-preview img {width:100%;height:100%;object-fit:cover}
@@ -376,15 +374,18 @@
 }
 </style>
 <script>
-// Carousel editor: choose an image (compressed in the browser when large), preview it, then upload it. The slide
-// uses it when the carousel is saved. The server validates and re-compresses every upload.
+// Carousel editor. Every change saves straight away, one slide at a time: an uploaded or replaced image, a removal
+// (after confirming), an image link, and titles once typing pauses. Saves run one after another, and the server
+// changes only the slide being saved, so no save can overwrite another slide. The server validates and
+// re-compresses every upload. The dashboard carousel is rebuilt from what the server saved.
 (function(){
-  var form = document.getElementById('carousel-form');
-  if (!form) return;
+  var modal = document.getElementById('carouselModal'), editor = document.getElementById('carousel-editor');
+  if (!modal || !editor) return;
+  // The page itself does not scroll (only the main area does); a modal inside that area could not be scrolled on
+  // some devices. Kept at the top level of the page, its own body scrolls.
+  document.body.appendChild(modal);
   var LIMIT = 5 * 1024 * 1024, MAX_W = 1920, MAX_H = 1080, TYPES = ['image/jpeg', 'image/png', 'image/webp'];
-  var csrf = form.querySelector('input[name="csrf_token"]').value, saving = form.querySelector('#save-carousel');
-  var busy = 0;
-  function setBusy(change) {busy += change; saving.disabled = busy > 0;}
+  var csrf = document.getElementById('carousel-csrf').value, queue = Promise.resolve();
   function okType(file) {return TYPES.indexOf(file.type) >= 0 || /\.(jpe?g|png|webp)$/i.test(file.name);}
   function toBlob(canvas, type, quality) {return new Promise(function (done) {canvas.toBlob(done, type, quality);});}
   async function compress(file) {
@@ -401,50 +402,117 @@
     if (!blob || blob.size >= file.size) return file;
     return new File([blob], file.name.replace(/\.[^.]+$/, '') + (blob.type === 'image/webp' ? '.webp' : '.jpg'), {type: blob.type});
   }
-  form.querySelectorAll('.carousel-slide-editor').forEach(function (card) {
-    var id = card.querySelector('.slide-image-id'), fileInput = card.querySelector('.slide-file');
+  async function readJson(response) {return response.json().catch(function () {return {};});}
+
+  function renderCarousel(slides) {
+    var root = document.getElementById('dashCarousel');
+    if (!root) return;
+    var inner = root.querySelector('.carousel-inner'), dots = root.querySelector('.carousel-indicators');
+    var instance = window.bootstrap && bootstrap.Carousel.getInstance(root);
+    if (instance) instance.dispose();
+    inner.replaceChildren(); dots.replaceChildren();
+    slides.forEach(function (slide, index) {
+      var item = document.createElement('div'); item.className = 'carousel-item' + (index ? '' : ' active');
+      var img = document.createElement('img'); img.className = 'd-block w-100'; img.src = slide.url; img.alt = slide.title || '';
+      img.style.cssText = 'height:320px;object-fit:cover;object-position:center;';
+      var caption = document.createElement('div'); caption.className = 'carousel-caption d-flex flex-column justify-content-end';
+      caption.style.cssText = 'background:linear-gradient(transparent,rgba(0,0,0,.65));bottom:0;left:0;right:0;padding:1.5rem 2rem;text-align:left;';
+      var h = document.createElement('h3'); h.className = 'mb-1 fw-bold'; h.style.cssText = 'font-size:1.6rem;text-shadow:0 1px 4px rgba(0,0,0,.5);'; h.textContent = slide.title || '';
+      var p = document.createElement('p'); p.className = 'mb-0'; p.style.cssText = 'font-size:.95rem;opacity:.9;text-shadow:0 1px 3px rgba(0,0,0,.4);'; p.textContent = slide.subtitle || '';
+      caption.append(h, p); item.append(img, caption); inner.append(item);
+      var dot = document.createElement('button'); dot.type = 'button';
+      dot.setAttribute('data-bs-target', '#dashCarousel'); dot.setAttribute('data-bs-slide-to', String(index));
+      if (!index) {dot.className = 'active'; dot.setAttribute('aria-current', 'true');}
+      dots.append(dot);
+    });
+    if (slides.length && window.bootstrap) new bootstrap.Carousel(root, {interval: 4000, ride: 'carousel', wrap: true});
+  }
+
+  editor.querySelectorAll('.carousel-slide-editor').forEach(function (card) {
+    var slot = card.dataset.slide, id = card.querySelector('.slide-image-id'), fileInput = card.querySelector('.slide-file');
     var img = card.querySelector('.slide-preview-img'), empty = card.querySelector('.slide-preview-empty');
     var choose = card.querySelector('.slide-choose'), remove = card.querySelector('.slide-remove');
-    var url = card.querySelector('.slide-url'), status = card.querySelector('.slide-status');
+    var url = card.querySelector('.slide-url'), title = card.querySelector('.slide-title'), sub = card.querySelector('.slide-sub');
+    var status = card.querySelector('.slide-status'), timer = null;
+    // What the server holds for this slide; restored whenever an upload or a save fails.
+    var saved = {id: id.value, url: url.value, src: img.getAttribute('src') || null};
     function say(text, cls) {status.textContent = text; status.className = 'slide-status small' + (cls ? ' ' + cls : '');}
     function show(src) {
       img.hidden = !src; empty.hidden = !!src; remove.hidden = !src;
       if (src) img.src = src; else img.removeAttribute('src');
       choose.querySelector('span').textContent = src ? 'Replace Image' : 'Choose File';
     }
+    function restore() {id.value = saved.id; url.value = saved.url; show(saved.src);}
+    function save() {
+      // Queued: each save starts after the previous one finished, and reads this slide's fields when it starts.
+      clearTimeout(timer);
+      var run = queue.then(async function () {
+        var link = url.value.trim();
+        if (!id.value && !link && !saved.src) {say('Add an image to save this slide.'); return;}
+        say('Saving…');
+        try {
+          var response = await fetch(editor.dataset.slideUrl.replace(/0$/, slot), {
+            method: 'POST', credentials: 'same-origin',
+            headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrf},
+            body: JSON.stringify({image_id: id.value ? Number(id.value) : null, url: id.value ? '' : link,
+                                  title: title.value, subtitle: sub.value})});
+          var result = await readJson(response);
+          if (!response.ok) throw new Error(result.error || '');
+          var slide = result.slide;
+          saved = {id: slide && slide.image_id ? String(slide.image_id) : '', url: slide && !slide.image_id ? slide.url : '', src: slide ? slide.url : null};
+          restore(); renderCarousel(result.slides);
+          say('Saved successfully', 'is-ok');
+        } catch (error) {
+          restore();
+          say('Save failed' + (error.message ? ': ' + error.message : '. Check your connection and try again.'), 'is-error');
+        }
+      });
+      queue = run.catch(function () {});
+      return run;
+    }
     img.addEventListener('error', function () {if (img.getAttribute('src')) say('This image could not be shown. Check the link or choose a file.', 'is-error');});
     choose.addEventListener('click', function () {fileInput.click();});
-    remove.addEventListener('click', function () {id.value = ''; url.value = ''; fileInput.value = ''; show(null); say('Image removed. Save to apply.');});
+    remove.addEventListener('click', function () {
+      if (!window.confirm('Remove the image from slide ' + slot + '? The slide will no longer show on the dashboard.')) return;
+      id.value = ''; url.value = ''; show(null); save();
+    });
     url.addEventListener('input', function () {
-      // A link replaces an uploaded image for this slide.
-      id.value = ''; var value = url.value.trim();
-      show(/^https?:\/\//i.test(value) ? value : null); say('');
+      var value = url.value.trim();
+      if (/^https?:\/\//i.test(value)) {id.value = ''; show(value);}
+    });
+    url.addEventListener('change', function () {
+      var value = url.value.trim();
+      if (value && !/^https?:\/\//i.test(value)) {say('Use an image link starting with http:// or https://.', 'is-error'); return;}
+      if (!value && saved.id) {url.value = ''; id.value = saved.id; show(saved.src); return;}   // clearing the link keeps an uploaded image
+      if (!value && !saved.src) return;
+      if (!value && !window.confirm('Remove the image from slide ' + slot + '?')) {restore(); return;}
+      id.value = ''; save();
+    });
+    [title, sub].forEach(function (field) {
+      field.addEventListener('input', function () {clearTimeout(timer); timer = setTimeout(save, 800);});  // after typing pauses
+      field.addEventListener('change', function () {if (timer) save();});
     });
     fileInput.addEventListener('change', async function () {
       var file = fileInput.files[0]; fileInput.value = '';
       if (!file) return;
       if (!okType(file)) {say('Use a JPG, JPEG, PNG or WEBP image.', 'is-error'); return;}
       var local = URL.createObjectURL(file);
-      show(local); setBusy(1); say('Preparing image…');
+      show(local); say('Uploading…');
       try {
         var ready = await compress(file);
         if (ready.size > LIMIT) throw new Error('The image is larger than 5 MB, even after compressing. Choose a smaller image.');
-        say('Uploading…');
         var body = new FormData(); body.append('image', ready, ready.name);
-        var response = await fetch(form.dataset.uploadUrl, {method: 'POST', body: body, headers: {'X-CSRFToken': csrf}, credentials: 'same-origin'});
-        var result = await response.json().catch(function () {return {};});
+        var response = await fetch(editor.dataset.uploadUrl, {method: 'POST', body: body, headers: {'X-CSRFToken': csrf}, credentials: 'same-origin'});
+        var result = await readJson(response);
         if (!response.ok) throw new Error(result.error || 'Upload failed. Try again.');
         id.value = result.id; url.value = '';
-        show(result.url); img.dataset.saved = result.url;
-        say('Image ready (' + Math.round(result.bytes / 1024) + ' KB). Save Carousel to apply.', 'is-ok');
+        await save();
       } catch (error) {
-        show(id.value ? img.dataset.saved || null : (url.value.trim() || null));
-        say(error.message, 'is-error');
+        restore(); say(error.message, 'is-error');
       } finally {
-        URL.revokeObjectURL(local); setBusy(-1);
+        URL.revokeObjectURL(local);
       }
     });
-    if (id.value) img.dataset.saved = img.getAttribute('src');
   });
 })();
 

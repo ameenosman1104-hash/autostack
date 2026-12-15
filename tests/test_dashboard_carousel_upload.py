@@ -212,6 +212,96 @@ def test_images_survive_a_restart(app, admin, tmp_path):
     assert f'src="/carousel/images/{image_id}"' in fresh.get("/").get_data(as_text=True)
 
 
+# ── Automatic saving, one slide at a time ───────────────────────────────────
+
+def save_slot(client, slot, **body):
+    return client.post(f"/carousel/slides/{slot}", json=body)
+
+
+def saved_slides(tid=TID):
+    return json.loads(get_setting(tid, "carousel_slides") or "[]")
+
+
+def test_each_slide_saves_on_its_own_and_keeps_its_position(admin):
+    image_id = upload(admin, image_bytes()).json["id"]
+    response = save_slot(admin, 3, image_id=image_id, title="Third", subtitle="Uploaded")
+    assert response.status_code == 200
+    assert response.json["slide"] == {"url": f"/carousel/images/{image_id}", "image_id": image_id,
+                                      "title": "Third", "subtitle": "Uploaded", "slot": 3}
+    save_slot(admin, 1, url="https://example.com/a.jpg", title="First")
+    assert [(s["slot"], s["title"]) for s in saved_slides()] == [(1, "First"), (3, "Third")]
+    save_slot(admin, 3, image_id=image_id, title="Third, renamed", subtitle="Uploaded")      # title change only
+    assert saved_slides()[1]["title"] == "Third, renamed" and saved_slides()[0]["url"] == "https://example.com/a.jpg"
+    page = admin.get("/").get_data(as_text=True)
+    assert page.index("https://example.com/a.jpg") < page.index(f"/carousel/images/{image_id}")
+
+
+def test_replacing_or_removing_a_slide_deletes_only_its_old_image(admin):
+    one, two = (upload(admin, image_bytes()).json["id"] for _ in range(2))
+    save_slot(admin, 1, image_id=one, title="One"); save_slot(admin, 2, image_id=two, title="Two")
+    three = upload(admin, image_bytes("PNG"), "new.png", "image/png").json["id"]
+    save_slot(admin, 1, image_id=three, title="One")                                         # replaced
+    assert stored_ids() == [two, three]
+    response = save_slot(admin, 2, title="Two")                                              # removed
+    assert response.json["slide"] is None and stored_ids() == [three]
+    assert [s["slot"] for s in saved_slides()] == [1]
+    save_slot(admin, 1, url="https://example.com/x.jpg", title="One")                         # link replaces upload
+    assert stored_ids() == [] and saved_slides()[0]["url"] == "https://example.com/x.jpg"
+
+
+def test_slides_saved_before_positions_existed_keep_their_order(admin):
+    from app.tenant_db import save_setting
+    save_setting(TID, "carousel_slides", json.dumps([{"url": "https://e.com/1.jpg", "title": "A", "subtitle": ""},
+                                                     {"url": "https://e.com/2.jpg", "title": "B", "subtitle": ""}]))
+    assert 'value="https://e.com/2.jpg"' in admin.get("/").get_data(as_text=True)
+    save_slot(admin, 2, url="https://e.com/2.jpg", title="B renamed")
+    assert [(s["slot"], s["title"]) for s in saved_slides()] == [(1, "A"), (2, "B renamed")]
+
+
+def test_failed_slide_saves_change_nothing(admin):
+    add_other_shop()
+    image_id = upload(admin, image_bytes()).json["id"]
+    save_slot(admin, 1, image_id=image_id, title="Kept")
+    before = saved_slides()
+    for slot, body in [(1, {"url": "javascript:alert(1)"}), (1, {"image_id": 99999}), (0, {"url": "https://e.com/a.jpg"}),
+                       (6, {"url": "https://e.com/a.jpg"})]:
+        response = save_slot(admin, slot, **body)
+        assert response.status_code == 400 and response.json["error"], (slot, body)
+    assert saved_slides() == before and admin.get(f"/carousel/images/{image_id}").status_code == 200
+    with admin.session_transaction() as session:
+        session["impersonate_id"] = OTHER
+    assert save_slot(admin, 1, image_id=image_id).status_code == 400                          # another shop's image
+    assert saved_slides(OTHER) == []
+
+
+def test_slide_saves_need_an_administrator_and_csrf(app, client, auth_headers):
+    assert save_slot(client, 1, url="https://e.com/a.jpg").status_code == 403
+    make_admin()
+    app.config.update(WTF_CSRF_ENABLED=True)
+    assert save_slot(client, 1, url="https://e.com/a.jpg").status_code == 400
+    assert get_setting(TID, "carousel_slides", "") == ""
+
+
+def test_overlapping_saves_never_overwrite_other_slides(app, admin):
+    ids = [upload(admin, image_bytes()).json["id"] for _ in range(5)]
+    errors = []
+
+    def work(slot):
+        client = app.test_client()
+        with client.session_transaction() as session:
+            session["_user_id"] = str(TID); session["_fresh"] = True
+        for round_ in range(6):
+            response = save_slot(client, slot, image_id=ids[slot - 1], title=f"Slide {slot} round {round_}")
+            if response.status_code != 200:
+                errors.append(response.get_data(as_text=True))
+    threads = [threading.Thread(target=work, args=(slot,)) for slot in range(1, 6)]
+    [t.start() for t in threads]; [t.join() for t in threads]
+    assert not errors
+    assert [(s["slot"], s["image_id"], s["title"]) for s in saved_slides()] == \
+        [(slot, ids[slot - 1], f"Slide {slot} round 5") for slot in range(1, 6)]
+    assert stored_ids() == ids
+
+
 # ── In Chrome ───────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -221,6 +311,8 @@ def live(app, client, auth_headers, tmp_path):
     files["small"].write_bytes(image_bytes("PNG", size=(1200, 400), color=(10, 200, 90)))
     files["phone"].write_bytes(image_bytes("JPEG", size=(4000, 3000), noise=True, quality=95))
     files["gif"].write_bytes(image_bytes("GIF"))
+    files["fake"] = tmp_path / "broken.jpg"
+    files["fake"].write_bytes(b"not really a photo")
     assert files["phone"].stat().st_size > 5 * 1024 * 1024                     # a typical large phone photo
     app.config.update(WTF_CSRF_ENABLED=True)
     server = make_server("127.0.0.1", 0, app, threaded=True)
@@ -243,68 +335,138 @@ def _login(p, live, viewport):
     return browser, page, errors
 
 
-def _edit_upload_and_save(page, live):
+def wait_until(check, seconds=10):
+    import time
+    end = time.time() + seconds
+    while time.time() < end:
+        if check():
+            return
+        time.sleep(0.1)
+    raise AssertionError("condition not reached")
+
+
+def _open_editor(page):
     page.click("text=Edit Carousel Images")
-    slide1, slide2 = page.locator(".carousel-slide-editor").nth(0), page.locator(".carousel-slide-editor").nth(1)
-    expect(slide1.locator(".slide-choose")).to_have_text("Choose File")
-    # A file that is not an allowed type is refused before uploading.
-    slide1.locator(".slide-file").set_input_files(str(live["files"]["gif"]))
-    expect(slide1.locator(".slide-status")).to_have_text("Use a JPG, JPEG, PNG or WEBP image.")
-    # Small image: previewed, uploaded, ready.
-    slide1.locator(".slide-file").set_input_files(str(live["files"]["small"]))
-    expect(slide1.locator(".slide-status")).to_contain_text("Image ready")
-    expect(slide1.locator(".slide-preview-img")).to_be_visible()
-    expect(slide1.locator(".slide-choose")).to_have_text("Replace Image")
-    expect(slide1.locator(".slide-remove")).to_be_visible()
-    slide1.locator('input[name="slide_title_1"]').fill("Shop front")
-    slide1.locator('input[name="slide_sub_1"]').fill("Uploaded from this device")
-    # A photo over 5 MB is compressed in the browser, then accepted.
-    slide2.locator(".slide-file").set_input_files(str(live["files"]["phone"]))
-    expect(slide2.locator(".slide-status")).to_contain_text("Image ready", timeout=20000)
-    kb = int(slide2.locator(".slide-status").inner_text().split("(")[1].split(" KB")[0])
-    assert kb < 5 * 1024
-    slide2.locator('input[name="slide_title_2"]').fill("Phone photo")
-    page.click("#save-carousel")
-    page.wait_for_load_state()
-    slides = json.loads(get_setting(TID, "carousel_slides"))
-    assert [s["title"] for s in slides] == ["Shop front", "Phone photo"] and all(s.get("image_id") for s in slides)
-    return slides
+    expect(page.locator("#carouselModal .modal-title")).to_be_visible()
 
 
-def test_upload_preview_replace_remove_on_desktop(live):
+def _slide(page, n):
+    return page.locator(".carousel-slide-editor").nth(n - 1)
+
+
+def _assert_editor_scrolls_and_close_stays(page):
+    """The last slide can be scrolled to with the mouse wheel or a finger, and Close stays on screen."""
+    last = _slide(page, 5)
+    body = page.locator("#carouselModal .modal-body").bounding_box()
+    page.mouse.move(body["x"] + body["width"] / 2, body["y"] + body["height"] / 2)
+    for _ in range(20):
+        page.mouse.wheel(0, 500)
+    page.wait_for_timeout(300)
+    viewport = page.viewport_size
+    box = last.locator(".slide-sub").bounding_box()
+    assert box["y"] + box["height"] <= viewport["height"], box
+    close = page.locator("#carouselModal .btn-close").bounding_box()
+    assert 0 <= close["y"] and close["y"] + close["height"] <= viewport["height"] and close["x"] + close["width"] <= viewport["width"]
+    expect(page.locator("#carouselModal .btn-close")).to_be_visible()
+    page.evaluate("document.querySelector('#carouselModal .modal-body').scrollTop = 0")
+
+
+def test_autosave_upload_replace_title_remove_on_desktop(live):
     with sync_playwright() as p:
-        browser, page, errors = _login(p, live, {"width": 1366, "height": 800})
+        browser, page, errors = _login(p, live, {"width": 1366, "height": 768})
         page.goto(live["base"] + "/")
-        slides = _edit_upload_and_save(page, live)
-        first = page.locator("#dashCarousel .carousel-item img").first
-        expect(first).to_have_attribute("src", slides[0]["url"])
-        assert page.evaluate("document.querySelector('#dashCarousel .carousel-item img').naturalWidth") == 1200
-        # Remove slide 2's image and keep slide 1: one slide remains, and the URL option still works.
-        page.click("text=Edit Carousel Images")
-        slide2, slide3 = page.locator(".carousel-slide-editor").nth(1), page.locator(".carousel-slide-editor").nth(2)
-        slide2.locator(".slide-remove").click()
-        expect(slide2.locator(".slide-preview-empty")).to_be_visible()
-        expect(slide2.locator(".slide-choose")).to_have_text("Choose File")
-        slide3.locator(".slide-url").fill(live["base"] + "/static/icons/icon-192.png")
-        slide3.locator('input[name="slide_title_3"]').fill("Link slide")
-        page.click("#save-carousel"); page.wait_for_load_state()
-        saved = json.loads(get_setting(TID, "carousel_slides"))
-        assert [s["title"] for s in saved] == ["Shop front", "Link slide"] and "image_id" not in saved[1]
+        _open_editor(page)
+        _assert_editor_scrolls_and_close_stays(page)
+        page.evaluate("""() => { window.statusSeen = [];
+            new MutationObserver(() => document.querySelectorAll('.slide-status').forEach(el => statusSeen.push(el.textContent)))
+              .observe(document.getElementById('carousel-editor'), {subtree: true, childList: true, characterData: true}); }""")
+        s1, s2 = _slide(page, 1), _slide(page, 2)
+        # Upload: saved straight away, and the dashboard carousel shows it without a page refresh.
+        s1.locator(".slide-file").set_input_files(str(live["files"]["small"]))
+        expect(s1.locator(".slide-status")).to_have_text("Saved successfully")
+        first = saved_slides()[0]
+        expect(page.locator("#dashCarousel .carousel-item img")).to_have_attribute("src", first["url"])
+        expect(s1.locator(".slide-choose")).to_have_text("Replace Image")
+        # Title and subtitle save once typing pauses, and the caption updates.
+        s1.locator(".slide-title").type("Shop front", delay=20)
+        s1.locator(".slide-sub").type("Open daily", delay=20)
+        wait_until(lambda: saved_slides()[0]["subtitle"] == "Open daily")
+        expect(s1.locator(".slide-status")).to_have_text("Saved successfully")
+        expect(page.locator("#dashCarousel .carousel-item h3")).to_have_text("Shop front")
+        expect(page.locator("#dashCarousel .carousel-item p")).to_have_text("Open daily")
+        assert saved_slides()[0]["subtitle"] == "Open daily"
+        # A large phone photo on slide 2 is compressed, uploaded and saved.
+        s2.locator(".slide-file").set_input_files(str(live["files"]["phone"]))
+        expect(s2.locator(".slide-status")).to_have_text("Saved successfully", timeout=20000)
+        expect(page.locator("#dashCarousel .carousel-item")).to_have_count(2)
+        # Replace slide 1: saved, the old image is gone, the title is kept.
+        old = first["image_id"]
+        s1.locator(".slide-file").set_input_files(str(live["files"]["phone"]))
+        expect(s1.locator(".slide-status")).to_have_text("Saved successfully", timeout=20000)
+        assert saved_slides()[0]["image_id"] != old and saved_slides()[0]["title"] == "Shop front"
+        assert old not in stored_ids()
+        # A failed upload keeps the slide's image.
+        keep = saved_slides()[0]
+        s1.locator(".slide-file").set_input_files(str(live["files"]["fake"]))
+        expect(s1.locator(".slide-status")).to_contain_text("not a valid JPG, PNG or WEBP image")
+        expect(s1.locator(".slide-preview-img")).to_have_attribute("src", keep["url"])
+        assert saved_slides()[0] == keep
+        # A failed save keeps the slide's image too.
+        page.route("**/carousel/slides/1", lambda route: route.fulfill(status=500, body="{}", content_type="application/json"))
+        s1.locator(".slide-file").set_input_files(str(live["files"]["small"]))
+        expect(s1.locator(".slide-status")).to_contain_text("Save failed")
+        expect(s1.locator(".slide-preview-img")).to_have_attribute("src", keep["url"])
+        page.unroute("**/carousel/slides/1")
+        assert saved_slides()[0] == keep
+        # Remove asks first: cancelling keeps the image, confirming removes and saves.
+        page.once("dialog", lambda d: d.dismiss())
+        s2.locator(".slide-remove").click()
+        expect(s2.locator(".slide-preview-img")).to_be_visible()
+        assert len(saved_slides()) == 2
+        messages = []
+        page.once("dialog", lambda d: (messages.append(d.message), d.accept()))
+        s2.locator(".slide-remove").click()
+        expect(s2.locator(".slide-status")).to_have_text("Saved successfully")
+        assert "Remove the image from slide 2" in messages[0]
+        assert [s["slot"] for s in saved_slides()] == [1]
+        expect(page.locator("#dashCarousel .carousel-item")).to_have_count(1)
+        expect(s2.locator(".slide-choose")).to_have_text("Choose File")
+        # The image URL option still saves on its own.
+        s3 = _slide(page, 3)
+        s3.locator(".slide-url").fill(live["base"] + "/static/icons/icon-192.png")
+        s3.locator(".slide-url").press("Tab")
+        expect(s3.locator(".slide-status")).to_have_text("Saved successfully")
+        assert saved_slides()[1]["url"].endswith("/static/icons/icon-192.png") and "image_id" not in saved_slides()[1]
+        seen = set(page.evaluate("window.statusSeen"))
+        assert {"Uploading…", "Saving…", "Saved successfully"} <= seen, seen
+        assert any(text.startswith("Save failed") for text in seen)
+        # After a reload the editor shows what was saved.
+        page.reload(); _open_editor(page)
+        expect(_slide(page, 1).locator(".slide-title")).to_have_value("Shop front")
+        expect(_slide(page, 3).locator(".slide-url")).to_have_value(saved_slides()[1]["url"])
         assert not errors, errors
         browser.close()
 
 
-def test_upload_works_on_a_phone(live):
+def test_autosave_and_scrolling_on_a_phone(live):
     with sync_playwright() as p:
         browser, page, errors = _login(p, live, {"width": 390, "height": 844})
         page.goto(live["base"] + "/")
         expect(page.locator(".carousel-edit-bar")).to_be_visible()             # editable even though phones hide the carousel
-        _edit_upload_and_save(page, live)
-        page.click("text=Edit Carousel Images")
-        card = page.locator(".carousel-slide-editor").first
-        expect(card.locator(".slide-preview-img")).to_be_visible()             # modal finished opening
-        box, preview = card.bounding_box(), card.locator(".slide-preview").bounding_box()
-        assert preview["width"] > box["width"] * 0.8                             # full-width preview on a phone
+        _open_editor(page)
+        _assert_editor_scrolls_and_close_stays(page)
+        s5 = _slide(page, 5)
+        s5.scroll_into_view_if_needed()
+        s5.locator(".slide-file").set_input_files(str(live["files"]["phone"]))
+        expect(s5.locator(".slide-status")).to_have_text("Saved successfully", timeout=20000)
+        s5.locator(".slide-title").type("Last slide", delay=20)
+        wait_until(lambda: saved_slides() and saved_slides()[0]["title"] == "Last slide")   # once typing pauses
+        expect(s5.locator(".slide-status")).to_have_text("Saved successfully")
+        assert [(s["slot"], s["title"]) for s in saved_slides()] == [(5, "Last slide")]
+        preview, card = s5.locator(".slide-preview").bounding_box(), s5.bounding_box()
+        assert preview["width"] > card["width"] * 0.8                             # full-width preview on a phone
         assert page.evaluate("document.documentElement.scrollWidth") <= 390
+        page.locator("#carouselModal .btn-close").click()
+        expect(page.locator("#carouselModal")).to_be_hidden()
         assert not errors, errors
         browser.close()

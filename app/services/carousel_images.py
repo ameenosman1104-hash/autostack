@@ -135,3 +135,59 @@ def remove_unused(tid, keep_ids):
         conn.commit()
     finally:
         conn.close()
+
+
+SLOTS = range(1, 6)
+
+
+def with_slots(slides):
+    """Saved slides, each with its editor position (1-5). Older saves had no position: they keep their order."""
+    out = []
+    for index, slide in enumerate(slides or []):
+        if isinstance(slide, dict):
+            slot = slide.get("slot") if slide.get("slot") in SLOTS else index + 1
+            out.append({**slide, "slot": slot})
+    return out
+
+
+def save_slot(tid, slot, image_id, url, title, subtitle, image_url):
+    """Save one editor slide in a single locked transaction, leaving the other slides exactly as stored, so
+    overlapping automatic saves cannot overwrite each other. Returns (all slides, this slide or None)."""
+    from app.credential_store import decrypt_value, encrypt_value, should_encrypt_key
+    if slot not in SLOTS:
+        raise CarouselImageError("Unknown slide.")
+    conn = get_conn(tid)
+    try:
+        _table(conn)
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")          # one writer at a time for this shop's carousel
+        row = conn.execute("SELECT value FROM settings WHERE key='carousel_slides'").fetchone()
+        try:
+            slides = with_slots(json.loads(decrypt_value(row["value"]))) if row and row["value"] else []
+        except (ValueError, TypeError):
+            slides = []
+        old = next((s for s in slides if s["slot"] == slot), None)
+        if image_id is not None and not conn.execute("SELECT 1 FROM carousel_images WHERE id=?", (image_id,)).fetchone():
+            raise CarouselImageError("That image is no longer available. Choose it again.")
+        if image_id is not None:
+            entry = {"url": image_url(image_id), "image_id": image_id, "title": title, "subtitle": subtitle, "slot": slot}
+        elif url:
+            entry = {"url": url, "title": title, "subtitle": subtitle, "slot": slot}
+        else:
+            entry = None
+        slides = sorted([s for s in slides if s["slot"] != slot] + ([entry] if entry else []), key=lambda s: s["slot"])
+        value = json.dumps(slides)
+        if should_encrypt_key("carousel_slides"):
+            value = encrypt_value(value)
+        conn.execute("INSERT OR REPLACE INTO settings (key,value) VALUES ('carousel_slides',?)", (value,))
+        # The image this slide used before is deleted once nothing uses it (replaced or removed).
+        old_id = old.get("image_id") if old else None
+        if isinstance(old_id, int) and old_id != image_id and not any(s.get("image_id") == old_id for s in slides):
+            conn.execute("DELETE FROM carousel_images WHERE id=?", (old_id,))
+        conn.commit()
+        return slides, entry
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()

@@ -138,6 +138,8 @@ def index():
     stats  = get_stats(tid)
     low    = get_low_stock_products(tid)
     slides = _get_slides(tid)
+    from ..services.carousel_images import with_slots
+    slide_slots = {s["slot"]: s for s in with_slots(slides)}
 
     # Needs Attention metrics
     overdue_count = count_overdue_debtors(tid)
@@ -150,7 +152,7 @@ def index():
     recent_sales = _get_recent_sales(tid)
     no_selling_price_count = _get_products_without_selling_price(tid)
 
-    return render_template("dashboard.html", stats=stats, low=low, slides=slides,
+    return render_template("dashboard.html", stats=stats, low=low, slides=slides, slide_slots=slide_slots,
                           overdue_count=overdue_count,
                           partially_paid_count=partially_paid_count,
                           todays_sales=todays_sales,
@@ -190,6 +192,29 @@ def save_carousel():
     remove_unused(tid, [s["image_id"] for s in slides if s.get("image_id")])
     flash("Carousel updated.", "success")
     return redirect(url_for("dashboard.index"))
+
+
+@dashboard_bp.route("/carousel/slides/<int:slot>", methods=["POST"])
+@login_required
+def save_carousel_slide(slot):
+    """Automatic save of one editor slide (image, image URL, title, subtitle). Administrators only."""
+    if not current_user.is_admin:
+        return jsonify({"error": "Only administrators can change the carousel."}), 403
+    from ..services.carousel_images import CarouselImageError, save_slot
+    data = request.get_json(silent=True) or {}
+    raw_id = data.get("image_id")
+    image_id = raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) and raw_id > 0 else None
+    text = lambda key, limit: str(data.get(key) or "").strip()[:limit]
+    url = text("url", 2000)
+    if url and not url.lower().startswith(("http://", "https://")):
+        return jsonify({"error": "Use an image link starting with http:// or https://."}), 400
+    try:
+        slides, slide = save_slot(current_user.tenant_id, slot, image_id, "" if image_id else url,
+                                  text("title", 200), text("subtitle", 300),
+                                  lambda i: url_for("dashboard.carousel_image", image_id=i))
+    except CarouselImageError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"slides": slides, "slide": slide})
 
 
 @dashboard_bp.route("/carousel/images", methods=["POST"])
