@@ -323,11 +323,23 @@
       {% if current_user.is_admin %}
         <a href="{{ url_for('admin.index') }}" class="btn btn-sm btn-outline-warning">Admin Panel</a>
       {% endif %}
-      <a href="{{ url_for('notifications.send_alert') }}" id="alertBtn"
-         class="btn btn-sm" style="background:#334155;color:#fff;"
-         onclick="sendAlert(event)">
-        <i class="bi bi-bell"></i> Send Alert
-      </a>
+      <div class="dropdown" id="alertMenu">
+        <button type="button" id="alertBtn" class="btn btn-sm dropdown-toggle" style="background:#334155;color:#fff;"
+                data-bs-toggle="dropdown" aria-expanded="false">
+          <i class="bi bi-bell"></i> Send Alert
+        </button>
+        <ul class="dropdown-menu dropdown-menu-end alert-menu" aria-labelledby="alertBtn">
+          <li><h6 class="dropdown-header">Choose an alert to preview</h6></li>
+          <li><button type="button" class="dropdown-item" data-alert="low_stock"><i class="bi bi-box-seam me-2"></i>Low stock alert</button></li>
+          <li><button type="button" class="dropdown-item" data-alert="out_of_stock"><i class="bi bi-x-octagon me-2"></i>Out of stock alert</button></li>
+          <li><button type="button" class="dropdown-item" data-alert="debtors"><i class="bi bi-people me-2"></i>Outstanding debtors report</button></li>
+          <li><button type="button" class="dropdown-item" data-alert="overdue"><i class="bi bi-alarm me-2"></i>Overdue payments alert</button></li>
+          <li><button type="button" class="dropdown-item" data-alert="purchase_order"><i class="bi bi-cart me-2"></i>Suggested purchase order</button></li>
+          <li><button type="button" class="dropdown-item" data-alert="daily_sales"><i class="bi bi-graph-up me-2"></i>Daily sales summary</button></li>
+          <li><hr class="dropdown-divider"></li>
+          <li><button type="button" class="dropdown-item" data-alert="all"><i class="bi bi-collection me-2"></i>All applicable alerts</button></li>
+        </ul>
+      </div>
       <button id="pwa-install-btn" class="btn btn-sm d-none"
               style="background:#e63946;color:#fff;border:none;"
               title="Install app on this device">
@@ -572,19 +584,147 @@
   }
 })();
 </script>
+{% if current_user.is_authenticated %}
+<div class="modal fade" id="alertModal" tabindex="-1" aria-labelledby="alertModalTitle">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="alertModalTitle"><i class="bi bi-bell me-2"></i><span>Preview alert</span></h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="alert-loading">Loading preview…</div>
+        <div class="alert-preview" hidden>
+          <dl class="alert-facts">
+            <dt>Alert</dt><dd class="alert-f-label"></dd>
+            <dt>Delivery method</dt><dd class="alert-f-method"></dd>
+          </dl>
+          <div class="alert-channels"></div>
+          <div class="alert-attachment small mb-2" hidden><i class="bi bi-paperclip me-1"></i><span></span></div>
+          <div class="alert-subject small mb-1"></div>
+          <pre class="alert-message"></pre>
+        </div>
+        <div class="alert-outcome" role="status" aria-live="polite"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        <button type="button" class="btn btn-primary alert-confirm" disabled><i class="bi bi-send me-1"></i><span>Confirm &amp; Send</span></button>
+      </div>
+    </div>
+  </div>
+</div>
+<style>
+.alert-menu {background:var(--bg-secondary);border:1px solid var(--bg-tertiary);min-width:250px;max-width:92vw}
+.alert-menu .dropdown-item {color:var(--text-primary);padding:.55rem 1rem;white-space:normal}
+.alert-menu .dropdown-item:hover, .alert-menu .dropdown-item:focus {background:var(--bg-tertiary);color:var(--accent-primary)}
+.alert-menu .dropdown-header {color:var(--text-secondary, #94a3b8)}
+.alert-menu .dropdown-divider {border-color:var(--bg-tertiary)}
+#alertModal .alert-facts {display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1rem;margin-bottom:.75rem}
+#alertModal .alert-facts dt {color:var(--text-secondary, #94a3b8);font-weight:600}
+#alertModal .alert-facts dd {margin:0}
+#alertModal .alert-channel {border:1px solid var(--bg-tertiary);border-radius:8px;padding:.5rem .75rem;margin-bottom:.5rem}
+#alertModal .alert-channel.is-ready {border-color:var(--accent-primary)}
+#alertModal .alert-channel .ch-problem {color:#fbbf24}
+#alertModal .alert-channel .ch-result.ok {color:var(--accent-primary)}
+#alertModal .alert-channel .ch-result.bad {color:#ff6b6b}
+#alertModal .alert-message {white-space:pre-wrap;word-break:break-word;background:var(--bg-primary);color:var(--text-primary);
+  border:1px solid var(--bg-tertiary);border-radius:8px;padding:.75rem;font-size:.8rem;max-height:none;margin:0}
+#alertModal .alert-outcome {margin-top:.75rem}
+#alertModal .alert-outcome.bad {color:#ff6b6b}
+#alertModal .alert-outcome.ok {color:var(--accent-primary)}
+</style>
 <script>
-function sendAlert(e) {
-  e.preventDefault();
-  const btn = document.getElementById('alertBtn');
-  btn.textContent = 'Sending…';
-  fetch('{{ url_for("notifications.send_alert") }}', {method:'POST',
-    headers:{'X-CSRFToken':'', 'Content-Type':'application/json'}})
-    .then(r=>r.json()).then(d=>{
-      alert(d.msg);
-      btn.innerHTML = '<i class="bi bi-bell"></i> Send Alert';
+// Send Alert: choose an alert, see exactly what will be sent, to whom and how, then confirm. The confirm button is
+// locked while sending; the server also refuses duplicates, and a retry only resends channels that failed.
+(function(){
+  var modalEl = document.getElementById('alertModal');
+  if (!modalEl || !window.bootstrap) return;
+  var csrf = document.querySelector('meta[name="csrf-token"]').getAttribute('content');
+  var modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+  var q = function (sel) {return modalEl.querySelector(sel);};
+  var confirmBtn = q('.alert-confirm'), current = null, sending = false;
+  function el(tag, cls, text) {var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n;}
+  function outcome(text, cls) {var o = q('.alert-outcome'); o.textContent = text || ''; o.className = 'alert-outcome' + (cls ? ' ' + cls : '');}
+  function methodName(m) {return {email: 'Email', callmebot: 'WhatsApp (CallMeBot)', both: 'Email and WhatsApp'}[m] || m;}
+  function setConfirm(enabled, label) {confirmBtn.disabled = !enabled; confirmBtn.querySelector('span').textContent = label || 'Confirm & Send';}
+  function render(p, results) {
+    current = p;
+    q('.alert-loading').hidden = true; q('.alert-preview').hidden = false;
+    q('#alertModalTitle span').textContent = 'Preview: ' + p.label;
+    q('.alert-f-label').textContent = p.label;
+    q('.alert-f-method').textContent = methodName(p.method);
+    var box = q('.alert-channels'); box.replaceChildren();
+    var byChannel = {}; (results || []).forEach(function (r) {byChannel[r.channel] = r;});
+    p.channels.forEach(function (c) {
+      var card = el('div', 'alert-channel' + (c.ready ? ' is-ready' : ''));
+      card.dataset.channel = c.channel;
+      card.append(el('div', 'fw-semibold', c.name + (c.ready ? '' : ' — cannot send')));
+      card.append(el('div', 'small ch-to', c.recipients.length ? 'To: ' + c.recipients.join(', ') : 'No recipient'));
+      if (c.problem) card.append(el('div', 'small ch-problem', c.problem));
+      if (c.warning) card.append(el('div', 'small ch-problem', c.warning));
+      var r = byChannel[c.channel];
+      if (r) card.append(el('div', 'small ch-result ' + (r.ok ? 'ok' : 'bad'), (r.ok ? '✓ ' : '✗ ') + r.message));
+      box.append(card);
     });
-}
+    var att = q('.alert-attachment'); att.hidden = !p.attachment; att.querySelector('span').textContent = p.attachment || '';
+    q('.alert-subject').textContent = p.empty ? '' : 'Subject: ' + p.subject;
+    q('.alert-message').textContent = p.empty ? p.empty_reason : p.message;
+    if (p.empty) outcome(p.empty_reason);
+    else if (!p.can_send) outcome('Nothing can be sent until a delivery method is set up in Settings.', 'bad');
+  }
+  async function readJson(r) {return r.json().catch(function () {return {};});}
+  async function open(type) {
+    current = null; sending = false; outcome('');
+    q('.alert-loading').hidden = false; q('.alert-loading').textContent = 'Loading preview…'; q('.alert-preview').hidden = true;
+    setConfirm(false); modal.show();
+    try {
+      var r = await fetch('{{ url_for("notifications.alert_preview") }}?type=' + encodeURIComponent(type), {credentials: 'same-origin'});
+      var data = await readJson(r);
+      if (!r.ok) throw new Error(data.error || 'The preview could not be loaded.');
+      render(data); setConfirm(data.can_send);
+    } catch (e) {
+      q('.alert-loading').textContent = e.message || 'The preview could not be loaded. Check your connection and try again.';
+    }
+  }
+  document.querySelectorAll('#alertMenu [data-alert]').forEach(function (item) {
+    item.addEventListener('click', function () {open(item.dataset.alert);});
+  });
+  confirmBtn.addEventListener('click', async function () {
+    if (!current || sending) return;
+    sending = true; setConfirm(false, 'Sending…'); outcome('Sending…');
+    try {
+      var r = await fetch('{{ url_for("notifications.alert_send") }}', {method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrf},
+        body: JSON.stringify({type: current.type, token: current.token})});
+      var data = await readJson(r);
+      if (r.status === 409 && data.preview) {
+        render(data.preview); setConfirm(data.preview.can_send);
+        outcome('The alert changed since the preview (stock, debtors or sales were updated). Check the new preview, then confirm again.', 'bad');
+        return;
+      }
+      if (!r.ok) throw new Error(data.error || (r.status === 400 ? 'The request was refused. Reload the page and try again.' : 'Sending failed. Try again.'));
+      render(current, data.results);
+      var failed = data.results.filter(function (x) {return x.status === 'failed';});
+      var okCount = data.results.filter(function (x) {return x.ok;}).length;
+      if (failed.length) {
+        outcome((okCount ? 'Partly sent. ' : 'Not sent. ') + 'You can retry; channels that already succeeded will not be sent again.', 'bad');
+        setConfirm(true, 'Retry failed');
+      } else if (okCount) {
+        outcome('Sent successfully.', 'ok'); setConfirm(false, 'Sent');
+      } else {
+        outcome('Nothing was sent. ' + data.results.map(function (x) {return x.message;}).join(' '), 'bad');
+        setConfirm(false);
+      }
+    } catch (e) {
+      outcome((e.message || 'Sending failed.') + ' Nothing is lost: you can try again.', 'bad');
+      setConfirm(true, 'Retry');
+    } finally {
+      sending = false;
+    }
+  });
+})();
 </script>
+{% endif %}
 {% block scripts %}{% endblock %}
 
 <script>

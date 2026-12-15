@@ -37,6 +37,10 @@ def index():
             from ..tenant_db import delete_setting
             delete_setting(tid, "email_password")
             flash("Gmail App Password cleared.", "success")
+        if request.form.get("clear_callmebot_api_key") == "1":
+            from ..tenant_db import delete_setting
+            delete_setting(tid, "callmebot_api_key")
+            flash("CallMeBot API key cleared.", "success")
 
         for key in ALL_KEYS:
             if key not in request.form:
@@ -47,6 +51,10 @@ def index():
                 if not value or set(value) <= set("*•●"):
                     continue
                 value = value.replace(" ", "")
+            if key == "callmebot_api_key":      # secret: never shown again; blank keeps the saved key
+                value = value.strip()
+                if not value or set(value) <= set("*•●"):
+                    continue
             save_setting(tid, key, value)
             # Log (without exposing password)
             if key == "email_password" and value:

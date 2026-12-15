@@ -113,7 +113,12 @@
       </div>
       <div class="mb-0">
         <label class="form-label fw-semibold">CallMeBot API Key</label>
-        <input type="text" name="callmebot_api_key" class="form-control font-monospace" value="{{ s.get('callmebot_api_key','') }}" placeholder="1234567">
+        <input type="password" name="callmebot_api_key" class="form-control font-monospace" autocomplete="off"
+               placeholder="{{ 'Saved — leave blank to keep it' if s.get('callmebot_api_key') else '1234567' }}">
+        <div class="form-check mt-2">
+          <input type="checkbox" name="clear_callmebot_api_key" id="clearCallmebotKey" class="form-check-input" value="1">
+          <label class="form-check-label" for="clearCallmebotKey">Clear saved API key</label>
+        </div>
         <div class="form-text">
           Get your free API key at <a href="https://www.callmebot.com/blog/free-api-whatsapp-messages/" target="_blank">callmebot.com →</a>
           Send <code>I allow callmebot to send me messages</code> to <strong>+34 644 52 74 48</strong> on WhatsApp first.

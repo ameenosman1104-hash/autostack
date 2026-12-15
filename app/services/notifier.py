@@ -221,12 +221,10 @@ def send_low_stock_alert(tid, low_stock_items):
     if method == "email":
         return _via_email(tid, message, low_stock_items)
     elif method == "callmebot":
-        phone = get_setting(tid, "whatsapp_number", "")
-        return _via_callmebot(phone, message)
+        return send_whatsapp(tid, message)
     elif method == "both":
         ok1, msg1 = _via_email(tid, message, low_stock_items)
-        phone = get_setting(tid, "whatsapp_number", "")
-        ok2, msg2 = _via_callmebot(phone, message)
+        ok2, msg2 = send_whatsapp(tid, message)
         ok = ok1 or ok2
         parts = []
         if ok1: parts.append(msg1)
@@ -237,34 +235,48 @@ def send_low_stock_alert(tid, low_stock_items):
     return False, f"Unknown notification method: {method}"
 
 
+def email_problem(tid):
+    """Why email alerts cannot be sent, or None when Settings has everything needed."""
+    if not get_setting(tid, "email_sender", ""):   return "Sender email not configured in Settings."
+    if not get_setting(tid, "email_password", ""): return "Email password not configured in Settings."
+    if not email_recipients(tid):                  return "No recipient email addresses configured."
+    return None
+
+
+def email_recipients(tid):
+    return [r.strip() for r in get_setting(tid, "email_recipients", "").split(",") if r.strip()]
+
+
 def _via_email(tid, message, low_stock_items=None):
+    business = get_setting(tid, "business_name", "Inventory Tracker")
+    pdf_bytes = None
+    if low_stock_items:
+        try:
+            pdf_bytes = _build_pdf(tid, low_stock_items)
+        except Exception:
+            pdf_bytes = None  # send without PDF rather than failing entirely
+    ref = time.strftime("QR-%Y%m%d-%H%M")
+    return send_email(tid, f"⚠ Quotation Request — Low Stock Alert — {business}", message, pdf_bytes,
+                      f"Quotation_Request_{ref}.pdf")
+
+
+def send_email(tid, subject, message, pdf_bytes=None, pdf_name=None, recipients=None):
+    """Send a plain-text email (with an optional PDF) to the shop's configured alert recipients."""
     import smtplib
     from email.mime.multipart import MIMEMultipart
     from email.mime.text import MIMEText
     from email.mime.application import MIMEApplication
 
+    problem = email_problem(tid)
+    if problem:
+        return False, problem
     smtp_host  = get_setting(tid, "email_smtp_host", "smtp.gmail.com")
     smtp_port  = int(get_setting(tid, "email_smtp_port", "587"))
     sender     = get_setting(tid, "email_sender", "")
     password   = get_setting(tid, "email_password", "")
-    recipients = [r.strip() for r in get_setting(tid, "email_recipients", "").split(",") if r.strip()]
-
-    if not sender:     return False, "Sender email not configured in Settings."
-    if not password:   return False, "Email password not configured in Settings."
-    if not recipients: return False, "No recipient email addresses configured."
-
-    business = get_setting(tid, "business_name", "Inventory Tracker")
-    subject  = f"⚠ Quotation Request — Low Stock Alert — {business}"
-
-    # Build PDF attachment
-    pdf_bytes = None
-    if low_stock_items:
-        try:
-            pdf_bytes = _build_pdf(tid, low_stock_items)
-        except Exception as pdf_err:
-            pdf_bytes = None  # send without PDF rather than failing entirely
-
-    ref = time.strftime("QR-%Y%m%d-%H%M")
+    recipients = email_recipients(tid) if recipients is None else recipients
+    if not recipients:
+        return False, "No recipient email addresses configured."
 
     try:
         server = smtplib.SMTP(smtp_host, smtp_port, timeout=15)
@@ -282,26 +294,59 @@ def _via_email(tid, message, low_stock_items=None):
             # PDF attachment
             if pdf_bytes:
                 pdf_part = MIMEApplication(pdf_bytes, _subtype="pdf")
-                pdf_part.add_header("Content-Disposition", "attachment",
-                                    filename=f"Quotation_Request_{ref}.pdf")
+                pdf_part.add_header("Content-Disposition", "attachment", filename=pdf_name or "alert.pdf")
                 msg.attach(pdf_part)
 
             server.sendmail(sender, to, msg.as_string())
         server.quit()
-        return True, f"Alert + PDF sent to {len(recipients)} recipient(s)"
+        return True, (f"Alert + PDF sent to {len(recipients)} recipient(s)" if pdf_bytes
+                      else f"Alert sent to {len(recipients)} recipient(s)")
     except smtplib.SMTPAuthenticationError:
         return False, "Gmail auth failed — check App Password in Settings."
     except Exception as e:
         return False, str(e)
 
 
-def _via_callmebot(phone, message):
+WHATSAPP_LIMIT = 3000   # CallMeBot sends the text in the request address, which must stay short
+
+
+def whatsapp_problem(tid):
+    """Why WhatsApp alerts cannot be sent, or None when Settings has everything needed."""
+    phone = whatsapp_phone(tid)
+    if not phone:
+        return "WhatsApp is not set up: add your WhatsApp number (with country code) in Settings."
+    if not (8 <= len(phone) <= 15):
+        return "WhatsApp is not set up: the WhatsApp number in Settings is not a valid number with country code."
+    if not get_setting(tid, "callmebot_api_key", "").strip():
+        return ("WhatsApp is not set up: add the CallMeBot API key for this number in Settings "
+                "(CallMeBot sends it to you on WhatsApp after you allow it).")
+    return None
+
+
+def whatsapp_phone(tid):
+    return re.sub(r"\D", "", get_setting(tid, "whatsapp_number", ""))
+
+
+def send_whatsapp(tid, message):
+    """Send to the shop's own WhatsApp number through CallMeBot. Counts as sent only when CallMeBot confirms it
+    accepted the message. The API key is never included in any message or log."""
+    problem = whatsapp_problem(tid)
+    if problem:
+        return False, problem
+    api_key = get_setting(tid, "callmebot_api_key", "").strip()
+    if len(message) > WHATSAPP_LIMIT:
+        message = message[:WHATSAPP_LIMIT - 40].rstrip() + "\n… (shortened; see email for the full alert)"
     try:
-        import requests, urllib.parse
-        phone_clean = phone.replace("+", "").replace(" ", "")
-        encoded = urllib.parse.quote(message)
-        url  = f"https://api.callmebot.com/whatsapp.php?phone={phone_clean}&text={encoded}&apikey="
-        resp = requests.get(url, timeout=15)
-        return True, "Sent via CallMeBot"
-    except Exception as e:
-        return False, str(e)
+        import requests
+        resp = requests.get("https://api.callmebot.com/whatsapp.php",
+                            params={"phone": whatsapp_phone(tid), "text": message, "apikey": api_key}, timeout=20)
+    except Exception as exc:
+        return False, f"WhatsApp could not reach CallMeBot ({type(exc).__name__}). Try again."
+    text = re.sub(r"<[^>]+>", " ", resp.text or "")
+    text = " ".join(text.replace(api_key, "***").split())
+    lowered = text.lower()
+    if resp.status_code == 200 and ("message queued" in lowered or "message sent" in lowered) and "error" not in lowered:
+        return True, "WhatsApp accepted by CallMeBot"
+    if "apikey" in lowered and ("invalid" in lowered or "not" in lowered):
+        return False, "CallMeBot rejected the API key. Check the CallMeBot API key and WhatsApp number in Settings."
+    return False, f"CallMeBot did not accept the message (HTTP {resp.status_code}): {text[:160] or 'no reply'}"
