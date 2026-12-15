@@ -1,5 +1,5 @@
 """Per-tenant SQLite database — same schema as the desktop app."""
-import sqlite3, os
+import json, sqlite3, os
 from datetime import datetime, date, timedelta
 
 from .services import shop_time
@@ -358,13 +358,26 @@ def add_debtor(tid, name=None, phone=None, email=None, amount_owed=None,
         conn.close()
 
 
+class DebtorCancelled(ValueError):
+    """A cancelled debt is a closed historical record: it cannot be edited, paid or reopened."""
+
+
+CANCELLED = "CANCELLED"
+_CANCELLED_MESSAGE = "This debt was cancelled. Cancelled debts are kept as history and cannot be changed."
+
+
 def update_debtor(tid, did, **kwargs):
     conn = get_conn(tid)
-    sets = ", ".join(f"{k}=?" for k in kwargs)
-    vals = list(kwargs.values()) + [did]
-    conn.execute(f"UPDATE debtors SET {sets} WHERE id=?", vals)
-    conn.commit()
-    conn.close()
+    try:
+        sets = ", ".join(f"{k}=?" for k in kwargs)
+        vals = list(kwargs.values()) + [did]
+        cur = conn.execute(f"UPDATE debtors SET {sets} WHERE id=? AND COALESCE(status,'')<>'{CANCELLED}'", vals)
+        if not cur.rowcount and conn.execute("SELECT 1 FROM debtors WHERE id=? AND status=?",
+                                             (did, CANCELLED)).fetchone():
+            raise DebtorCancelled(_CANCELLED_MESSAGE)
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def reminder_date(debtor, default_days):
@@ -457,21 +470,49 @@ def shop_business_today(tid):
         conn.close()
 
 
-class DebtorDeletionBlocked(ValueError):
-    """A debtor with payment history cannot be deleted: deleting it would also delete those payments."""
+class DebtorCancellationBlocked(ValueError):
+    """Only an incorrectly created debt with no payments and no sale can be cancelled."""
 
 
-_PAID_HISTORY_MESSAGE = ("This debtor has recorded payments, so it cannot be deleted without losing payment history. "
-                         "Mark the debt as paid or pause its reminders instead.")
+def cancellation_blocker(conn, debtor):
+    """Why this debt cannot be cancelled, or None if it can."""
+    if debtor.get("status") == CANCELLED:
+        return "This debt is already cancelled."
+    sale = conn.execute("SELECT invoice_number FROM invoices WHERE debtor_id=? LIMIT 1", (debtor["id"],)).fetchone()
+    if sale:
+        return (f"This debt comes from sale {sale['invoice_number']}, so it cannot be cancelled here. "
+                "Record payments against it instead.")
+    if (conn.execute("SELECT 1 FROM payment_history WHERE debtor_id=? LIMIT 1", (debtor["id"],)).fetchone()
+            or float(debtor.get("total_paid_to_date") or 0) > 0):
+        return "This debt has recorded payments, so it cannot be cancelled. Its payment history must be kept."
+    if debtor.get("is_paid"):
+        return "This debt is already closed, so it cannot be cancelled."
+    return None
 
 
-def delete_debtor(tid, did):
+def cancel_debtor(tid, did, reason, cancelled_by):
+    """Close an incorrectly created manual debt. Nothing is deleted: the debt keeps its original amount and customer
+    details, and the cancellation (date, reason, who, balance at the time) is written to the audit log."""
+    reason = " ".join(str(reason or "").split())
+    if len(reason) < 5 or len(reason) > 500:
+        raise DebtorCancellationBlocked("Enter a reason for the cancellation (5 to 500 characters).")
     conn = get_conn(tid)
     try:
         conn.execute("BEGIN IMMEDIATE")
-        if conn.execute("SELECT 1 FROM payment_history WHERE debtor_id=? LIMIT 1", (did,)).fetchone():
-            raise DebtorDeletionBlocked(_PAID_HISTORY_MESSAGE)
-        conn.execute("DELETE FROM debtors WHERE id=?", (did,))
+        row = conn.execute("SELECT * FROM debtors WHERE id=?", (did,)).fetchone()
+        if not row:
+            raise DebtorCancellationBlocked("Debtor not found.")
+        debtor = dict(row)
+        blocker = cancellation_blocker(conn, debtor)
+        if blocker:
+            raise DebtorCancellationBlocked(blocker)
+        snapshot = {k: debtor.get(k) for k in ("name", "phone", "email", "customer_id", "amount_owed",
+                                                "total_paid_to_date", "date_of_purchase", "products_owed", "status")}
+        snapshot["outstanding"] = outstanding_balance(debtor)
+        conn.execute("UPDATE debtors SET is_paid=1, status=? WHERE id=?", (CANCELLED, did))
+        conn.execute("""INSERT INTO sync_audit_log (debtor_id, external_key, field_name, old_value, new_value,
+                        sync_source, sync_action) VALUES (?, ?, 'cancellation', ?, ?, ?, 'debt_cancelled')""",
+                     (did, debtor.get("external_key"), json.dumps(snapshot), reason, str(cancelled_by or "")[:100]))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -480,41 +521,43 @@ def delete_debtor(tid, did):
         conn.close()
 
 
-def delete_all_debtors(tid):
-    """Delete every debtor that has no payment history. Returns (deleted, kept), where kept had payments."""
+def get_cancellation(tid, did):
+    """The cancellation record of a debt: date, reason, who and the figures at the time, or None."""
     conn = get_conn(tid)
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        kept = conn.execute("""SELECT COUNT(*) FROM debtors WHERE id IN
-                               (SELECT debtor_id FROM payment_history)""").fetchone()[0]
-        cur = conn.execute("DELETE FROM debtors WHERE id NOT IN (SELECT debtor_id FROM payment_history)")
-        conn.commit()
-        return cur.rowcount, kept
-    except Exception:
-        conn.rollback()
-        raise
+        row = conn.execute("""SELECT old_value, new_value, sync_source, created_at FROM sync_audit_log
+                              WHERE debtor_id=? AND sync_action='debt_cancelled' ORDER BY id DESC LIMIT 1""",
+                           (did,)).fetchone()
     finally:
         conn.close()
+    if not row:
+        return None
+    try:
+        snapshot = json.loads(row["old_value"] or "{}")
+    except ValueError:
+        snapshot = {}
+    return {"reason": row["new_value"], "cancelled_by": row["sync_source"], "cancelled_at": row["created_at"],
+            "outstanding": snapshot.get("outstanding"), "snapshot": snapshot}
 
 
-def delete_debtors_by_ids(tid, ids):
-    """Delete the selected debtors, or none at all if any of them has payment history."""
-    if not ids:
-        return 0
+def get_cancelled_debtors(tid):
+    """Cancelled debts with their cancellation details, newest first."""
     conn = get_conn(tid)
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        placeholders = ",".join("?" * len(ids))
-        if conn.execute(f"SELECT 1 FROM payment_history WHERE debtor_id IN ({placeholders}) LIMIT 1", ids).fetchone():
-            raise DebtorDeletionBlocked(_PAID_HISTORY_MESSAGE + " Remove those debtors from the selection and try again.")
-        cur = conn.execute(f"DELETE FROM debtors WHERE id IN ({placeholders})", ids)
-        conn.commit()
-        return cur.rowcount
-    except Exception:
-        conn.rollback()
-        raise
+        rows = [dict(r) for r in conn.execute("""
+            SELECT d.*, a.new_value AS cancel_reason, a.sync_source AS cancelled_by, a.created_at AS cancelled_at,
+                   a.old_value AS cancel_snapshot
+            FROM debtors d LEFT JOIN sync_audit_log a ON a.id = (
+                SELECT MAX(id) FROM sync_audit_log WHERE debtor_id=d.id AND sync_action='debt_cancelled')
+            WHERE d.status=? ORDER BY COALESCE(a.created_at, '') DESC, d.id DESC""", (CANCELLED,))]
     finally:
         conn.close()
+    for r in rows:
+        try:
+            r["cancelled_outstanding"] = json.loads(r.pop("cancel_snapshot") or "{}").get("outstanding")
+        except ValueError:
+            r["cancelled_outstanding"] = None
+    return rows
 
 
 def next_reminder(debtor, tid=None):
@@ -830,6 +873,8 @@ def add_payment(tid, debtor_id, amount_paid, payment_date=None, payment_method="
         if not row:
             raise ValueError("Debtor not found")
         debtor = dict(row)
+        if debtor.get("status") == CANCELLED:
+            raise DebtorCancelled(_CANCELLED_MESSAGE)
         if amount_paid > outstanding_balance(debtor):
             raise ValueError("Payment exceeds the outstanding balance")
         total_paid = round(float(debtor.get("total_paid_to_date") or 0) + amount_paid, 2)
@@ -1154,7 +1199,7 @@ def update_debtor_from_sync(tid, debtor_id, external_key, updates, sync_source="
     """Update a debtor from sync data and log changes."""
     try:
         debtor = get_debtor(tid, debtor_id)
-        if not debtor:
+        if not debtor or debtor.get("status") == CANCELLED:
             return False
 
         logged_changes = {}

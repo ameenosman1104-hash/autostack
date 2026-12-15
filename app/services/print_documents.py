@@ -74,6 +74,12 @@ def debtor_statement(tid, debtor_id):
         if debtor.get("customer_id"):
             found = conn.execute("SELECT name, phone, email FROM customers WHERE id=?", (debtor["customer_id"],)).fetchone()
             customer = dict(found) if found else None
+        cancelled = None
+        if debtor.get("status") == "CANCELLED":
+            cancelled = conn.execute("""SELECT created_at FROM sync_audit_log WHERE debtor_id=?
+                                        AND sync_action='debt_cancelled' ORDER BY id DESC LIMIT 1""",
+                                     (debtor["id"],)).fetchone()
+            cancelled = (cancelled["created_at"] or "")[:10] if cancelled else ""
     finally:
         conn.close()
 
@@ -92,6 +98,11 @@ def debtor_statement(tid, debtor_id):
         method = (p["payment_method"] or "").upper()
         entries.append({"date": p["payment_date"] or "", "description": "Payment" + (f" ({method})" if method else ""),
                         "charge": None, "payment": amount, "balance": balance})
+    if cancelled is not None:
+        # A cancelled debt is closed without payment; the statement says so instead of showing an unexplained zero.
+        entries.append({"date": cancelled, "description": "Debt cancelled", "charge": None, "payment": None,
+                        "balance": 0.0})
+        balance = 0.0
     outstanding = round(outstanding_balance(debtor), 2)
     if abs(balance - outstanding) > 0.005:
         # Marked as paid without a recorded payment for the remainder: show it, so the closing balance is the saved one.

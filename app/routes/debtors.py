@@ -3,8 +3,9 @@ from ..services import safe_http as req_lib
 from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify
 from flask_login import login_required, current_user
 from ..tenant_db import (get_all_debtors, get_debtor, get_debtor_by_name,
-                          add_debtor, update_debtor, delete_debtor,
-                          delete_all_debtors, delete_debtors_by_ids, DebtorDeletionBlocked, shop_business_today,
+                          add_debtor, update_debtor, CANCELLED, DebtorCancelled, DebtorCancellationBlocked,
+                          cancel_debtor, cancellation_blocker, get_cancellation, get_cancelled_debtors,
+                          get_conn, shop_business_today,
                           next_reminder, save_setting, get_all_settings, get_setting,
                           add_payment, get_payment_history, get_debtor_payment_summary,
                           add_reminder_sent, get_reminder_history, pause_reminders, resume_reminders,
@@ -30,12 +31,16 @@ DAYS_TO_LABEL = {d: l for l, d in FREQ_OPTIONS}
 @login_required
 def index(filter="active"):
     tid = current_user.tenant_id
-    show_paid = filter in ("paid", "all")
+    show_paid = filter in ("paid", "all", "cancelled")
     all_rows  = get_all_debtors(tid, show_paid=True)
+    cancelled_rows = []
     if filter == "active":
         rows = [d for d in all_rows if not d["is_paid"]]
     elif filter == "paid":
-        rows = [d for d in all_rows if d["is_paid"]]
+        rows = [d for d in all_rows if d["is_paid"] and d.get("status") != CANCELLED]
+    elif filter == "cancelled":
+        rows = []
+        cancelled_rows = get_cancelled_debtors(tid)
     else:
         rows = all_rows
 
@@ -82,7 +87,9 @@ def index(filter="active"):
             d["reminder_tooltip"] = f"Default: {default_reminder_days} days from purchase"
 
     unlinked_count = sum(1 for d in all_rows if not d.get("customer_id"))
+    cancelled_count = sum(1 for d in all_rows if d.get("status") == CANCELLED)
     return render_template("debtors.html", debtors=rows, filter=filter, unlinked_count=unlinked_count,
+                           cancelled_rows=cancelled_rows, cancelled_count=cancelled_count,
                            shop_today=shop_business_today(tid),
                            total_owed=total_owed, due_count=due_count,
                            overdue_count=overdue_count,
@@ -146,18 +153,25 @@ def edit(did):
     if not debtor:
         flash("Debtor not found.", "danger")
         return redirect(url_for("debtors.index"))
+    if debtor.get("status") == CANCELLED:
+        flash("This debt was cancelled. Cancelled debts are kept as history and cannot be changed.", "warning")
+        return redirect(url_for("debtors.detail", did=did))
     if request.method == "POST":
-        update_debtor(tid, did,
-            name           = request.form["name"].strip(),
-            phone          = request.form.get("phone", "").strip(),
-            email          = request.form.get("email", "").strip(),
-            amount_owed    = float(request.form.get("amount_owed", 0) or 0),
-            date_of_purchase = request.form.get("date_of_purchase"),
-            notify_method  = request.form.get("notify_method", "email"),
-            reminder_days  = int(request.form.get("reminder_days", 14)),
-            notes          = request.form.get("notes", "").strip(),
-            products_owed  = request.form.get("products_owed", "").strip(),
-        )
+        try:
+            update_debtor(tid, did,
+                name           = request.form["name"].strip(),
+                phone          = request.form.get("phone", "").strip(),
+                email          = request.form.get("email", "").strip(),
+                amount_owed    = float(request.form.get("amount_owed", 0) or 0),
+                date_of_purchase = request.form.get("date_of_purchase"),
+                notify_method  = request.form.get("notify_method", "email"),
+                reminder_days  = int(request.form.get("reminder_days", 14)),
+                notes          = request.form.get("notes", "").strip(),
+                products_owed  = request.form.get("products_owed", "").strip(),
+            )
+        except DebtorCancelled as exc:
+            flash(str(exc), "warning")
+            return redirect(url_for("debtors.detail", did=did))
         flash("Debtor updated.", "success")
         return redirect(url_for("debtors.index"))
     return render_template("debtor_form.html", debtor=debtor,
@@ -167,20 +181,66 @@ def edit(did):
 @debtors_bp.route("/<int:did>/mark-paid", methods=["POST"])
 @login_required
 def mark_paid(did):
-    update_debtor(current_user.tenant_id, did, is_paid=1)
-    flash("Marked as paid.", "success")
-    return redirect(url_for("debtors.index"))
+    """Retired shortcut: a debt is only settled by recording a payment with its amount and method."""
+    flash("Record a payment with the amount and method to settle this debt.", "warning")
+    return redirect(url_for("debtors.detail", did=did), code=303)
+
+
+_NO_DELETION = ("Debtors cannot be deleted, so that every debt and payment stays on record. "
+                "To remove an incorrectly created debt, open it and use Cancel debt.")
 
 
 @debtors_bp.route("/<int:did>/delete", methods=["POST"])
 @login_required
 def delete(did):
+    """Permanent deletion is no longer possible. The debtor is left unchanged."""
+    flash(_NO_DELETION, "warning")
+    return redirect(url_for("debtors.detail", did=did), code=303)
+
+
+def _password_confirmed():
+    """Re-check the signed-in account's own password (the admin's own when impersonating a shop).
+
+    Uses the login rate limit, so a guessed password locks this out like a failed sign-in."""
+    from werkzeug.exceptions import TooManyRequests
+    from werkzeug.security import check_password_hash
+    from ..main_db import get_user_by_id
+    from ..rate_limit import check_login_rate_limit, record_login_attempt
+    account = get_user_by_id(int(current_user.id))
+    key = f"reauth:{account['username'] if account else current_user.id}"
     try:
-        delete_debtor(current_user.tenant_id, did)
-        flash("Debtor deleted.", "success")
-    except DebtorDeletionBlocked as exc:
-        flash(str(exc), "warning")
-    return redirect(url_for("debtors.index"))
+        check_login_rate_limit(key)
+    except TooManyRequests:
+        return "Too many incorrect passwords. Wait 15 minutes and try again."
+    password = request.form.get("password", "")
+    if not account or not password or len(password) > 1024 or not check_password_hash(account["password_hash"], password):
+        record_login_attempt(key, False)
+        return "The password is incorrect."
+    record_login_attempt(key, True)
+    return None
+
+
+@debtors_bp.route("/<int:did>/cancel", methods=["POST"])
+@login_required
+def cancel(did):
+    """Cancel an incorrectly created manual debt: password, explicit confirmation and a reason are required."""
+    tid = current_user.tenant_id
+    if not get_debtor(tid, did):
+        flash("Debtor not found.", "danger")
+        return redirect(url_for("debtors.index"))
+    if request.form.get("confirm") != "1":
+        flash("Tick the confirmation box to cancel this debt.", "danger")
+        return redirect(url_for("debtors.detail", did=did))
+    problem = _password_confirmed()
+    if problem:
+        flash(f"Debt not cancelled: {problem}", "danger")
+        return redirect(url_for("debtors.detail", did=did))
+    try:
+        cancel_debtor(tid, did, request.form.get("reason", ""), current_user.username)
+        flash("Debt cancelled. It is kept under the Cancelled tab with its reason.", "success")
+    except DebtorCancellationBlocked as exc:
+        flash(f"Debt not cancelled: {exc}", "danger")
+    return redirect(url_for("debtors.detail", did=did))
 
 
 @debtors_bp.route("/<int:did>/record-payment", methods=["POST"])
@@ -217,6 +277,8 @@ def record_payment(did):
             idempotency_key=idempotency_key or None
         )
         flash(f"Payment of R {amount:.2f} recorded successfully.", "success")
+    except DebtorCancelled as e:
+        flash(str(e), "warning")
     except Exception as e:
         flash(f"Error recording payment: {e}", "danger")
     return redirect(url_for("debtors.detail", did=did))
@@ -234,13 +296,19 @@ def detail(did):
 
     from ..services.customer_links import debtor_link_state
     link_state = debtor_link_state(tid, debtor)
+    cancellation = get_cancellation(tid, did) if debtor.get("status") == CANCELLED else None
+    conn = get_conn(tid)
+    try:
+        cancel_blocker = cancellation_blocker(conn, debtor)
+    finally:
+        conn.close()
     summary = get_debtor_payment_summary(tid, did)
     payments = get_payment_history(tid, did)
     reminders = get_reminder_history(tid, did, limit=20)
     nxt, status = next_reminder(debtor, tid)
 
     return render_template("debtors_detail.html",
-                          link_state=link_state,
+                          link_state=link_state, cancellation=cancellation, cancel_blocker=cancel_blocker,
                           debtor=debtor,
                           summary=summary,
                           payments=payments,
@@ -905,25 +973,15 @@ def sync_from_file():
 @debtors_bp.route("/delete-all", methods=["POST"])
 @login_required
 def bulk_delete_all():
-    deleted, kept = delete_all_debtors(current_user.tenant_id)
-    msg = f"{deleted} debtor(s) deleted."
-    if kept:
-        msg += (f" {kept} debtor(s) with recorded payments were kept, so payment history is not lost.")
-    return jsonify(ok=True, msg=msg)
+    """Bulk deletion was removed. Nothing is deleted."""
+    return jsonify(ok=False, msg=_NO_DELETION), 410
 
 
 @debtors_bp.route("/delete-selected", methods=["POST"])
 @login_required
 def bulk_delete_selected():
-    data = request.get_json(silent=True) or {}
-    ids  = [int(i) for i in data.get("ids", []) if str(i).isdigit()]
-    if not ids:
-        return jsonify(ok=False, msg="No debtors selected.")
-    try:
-        count = delete_debtors_by_ids(current_user.tenant_id, ids)
-    except DebtorDeletionBlocked as exc:
-        return jsonify(ok=False, msg=str(exc))
-    return jsonify(ok=True, msg=f"{count} debtor(s) deleted.")
+    """Bulk deletion was removed. Nothing is deleted."""
+    return jsonify(ok=False, msg=_NO_DELETION), 410
 
 
 _ALLOWED_DBT_FIELDS = {'name','phone','email','amount_owed','date_of_purchase','products_owed','notes','notify_method','reminder_days'}
@@ -970,6 +1028,8 @@ def send_one(did):
     debtor = get_debtor(tid, did)
     if not debtor:
         return jsonify(ok=False, msg="Not found")
+    if debtor.get("status") == CANCELLED:
+        return jsonify(ok=False, msg="This debt was cancelled, so no reminder is sent.")
     from ..services.debt_notifier import send_reminder
     ok, msg = send_reminder(tid, debtor)
     if ok:

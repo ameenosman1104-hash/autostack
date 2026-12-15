@@ -232,7 +232,7 @@
             <td class="text-end">R {{ "%.2f"|format(d.amount_owed or 0) }}</td>
             <td class="text-end">R {{ "%.2f"|format(d.total_paid_to_date or 0) }}</td>
             <td class="text-end">R {{ "%.2f"|format(d.outstanding) }}</td>
-            <td class="text-center">{% if d.is_paid or d.outstanding <= 0 %}<span class="badge bg-success">Settled</span>{% else %}<span class="badge bg-danger">Outstanding</span>{% endif %}</td>
+            <td class="text-center">{% if d.status == 'CANCELLED' %}<span class="badge bg-dark">Cancelled</span>{% elif d.is_paid or d.outstanding <= 0 %}<span class="badge bg-success">Settled</span>{% else %}<span class="badge bg-danger">Outstanding</span>{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>

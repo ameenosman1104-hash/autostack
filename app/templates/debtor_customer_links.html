@@ -15,7 +15,7 @@
     <div class="row g-2 align-items-start">
       <div class="col-md-4">
         <a href="{{ url_for('debtors.detail', did=d.id) }}" class="fw-semibold">{{ d.name }}</a>
-        {% if d.is_paid %}<span class="badge bg-secondary ms-1">Paid</span>{% endif %}
+        {% if d.status == 'CANCELLED' %}<span class="badge bg-dark ms-1">Cancelled</span>{% elif d.is_paid %}<span class="badge bg-secondary ms-1">Paid</span>{% endif %}
         <div class="small text-muted">{{ d.phone or 'No phone' }}{% if d.email %} · {{ d.email }}{% endif %}</div>
         <div class="small text-muted">R {{ "%.2f"|format(d.amount_owed or 0) }} · {{ d.date_of_purchase or '' }}</div>
       </div>

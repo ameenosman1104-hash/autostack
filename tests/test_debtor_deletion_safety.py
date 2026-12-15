@@ -1,4 +1,11 @@
-"""Debtor deletion never deletes payment history. Every deletion path is covered, with and without payments."""
+"""Debtor financial safeguards: debtors are never deleted. An incorrectly created manual debt is cancelled instead,
+with the user's password, an explicit confirmation and a reason; the cancelled debt is kept with its original figures
+and shown under the Cancelled tab. A debt is only settled by recording a payment.
+
+(This module used to test the old deletion paths. Deletion was removed on request, so these tests now prove that no
+path deletes a debtor, and cover the cancellation that replaces it.)
+"""
+import json
 import re
 from uuid import uuid4
 
@@ -6,74 +13,33 @@ import pytest
 
 from app import create_app
 from app.main_db import create_tenant
-from app.tenant_db import (DebtorDeletionBlocked, add_debtor, add_payment, delete_all_debtors, delete_debtor,
-                           delete_debtors_by_ids, get_conn, get_debtor, init_tenant_db)
+from app import tenant_db
+from app.tenant_db import (add_debtor, add_payment, complete_sale, customer_total_outstanding, get_conn, get_debtor,
+                           get_debtors_needing_reminders, get_stats, init_tenant_db, save_setting)
 
-PASSWORD = "debtor-delete-password"
+PASSWORD = "debtor-safety-password"
+
+
+def _new_shop():
+    username = "safety_" + uuid4().hex[:10]
+    tid, err = create_tenant("Safety Shop", username, "safety@example.com", PASSWORD)
+    assert not err
+    init_tenant_db(tid)
+    return tid, username
 
 
 @pytest.fixture
 def shop():
-    username = "delete_" + uuid4().hex[:10]
-    tid, err = create_tenant("Delete Shop", username, "delete@example.com", PASSWORD)
-    assert not err
-    init_tenant_db(tid)
-    plain = add_debtor(tid, "No Payments", "", "a@example.com", 300, "2026-09-01", "email", 28, "")
+    tid, username = _new_shop()
+    plain = add_debtor(tid, "No Payments", "082 111 2222", "a@example.com", 300, "2026-09-01", "email", 28, "",
+                       products_owed="Wheel alignment")
     paid = add_debtor(tid, "Has Payments", "", "b@example.com", 500, "2026-09-01", "email", 28, "")
     add_payment(tid, paid, 200, payment_date="2026-09-05", payment_method="cash")
     return {"tid": tid, "username": username, "plain": plain, "paid": paid}
 
 
-def _payments(tid, debtor_id):
-    conn = get_conn(tid)
-    try:
-        return conn.execute("SELECT COUNT(*) FROM payment_history WHERE debtor_id=?", (debtor_id,)).fetchone()[0]
-    finally:
-        conn.close()
-
-
-def test_delete_a_debtor_without_payments_works(shop):
-    delete_debtor(shop["tid"], shop["plain"])
-    assert get_debtor(shop["tid"], shop["plain"]) is None
-
-
-def test_delete_a_debtor_with_payments_is_refused_and_keeps_the_history(shop):
-    with pytest.raises(DebtorDeletionBlocked, match="recorded payments"):
-        delete_debtor(shop["tid"], shop["paid"])
-    assert get_debtor(shop["tid"], shop["paid"]) is not None
-    assert _payments(shop["tid"], shop["paid"]) == 1
-
-
-def test_delete_all_keeps_debtors_with_payments(shop):
-    deleted, kept = delete_all_debtors(shop["tid"])
-    assert (deleted, kept) == (1, 1)
-    assert get_debtor(shop["tid"], shop["plain"]) is None
-    assert get_debtor(shop["tid"], shop["paid"]) is not None
-    assert _payments(shop["tid"], shop["paid"]) == 1
-
-
-def test_selected_delete_is_all_or_nothing(shop):
-    with pytest.raises(DebtorDeletionBlocked):
-        delete_debtors_by_ids(shop["tid"], [shop["plain"], shop["paid"]])
-    assert get_debtor(shop["tid"], shop["plain"]) is not None, "nothing may be deleted when one selected debtor is paid"
-    assert get_debtor(shop["tid"], shop["paid"]) is not None
-
-
-def test_selected_delete_without_payments_works(shop):
-    assert delete_debtors_by_ids(shop["tid"], [shop["plain"]]) == 1
-    assert get_debtor(shop["tid"], shop["plain"]) is None
-
-
-def test_deletion_is_scoped_to_the_tenant(shop):
-    username = "other_" + uuid4().hex[:10]
-    other, _ = create_tenant("Other Shop", username, "o@example.com", PASSWORD)
-    init_tenant_db(other)
-    mine = add_debtor(other, "Their Debtor", "", "t@example.com", 100, "2026-09-01", "email", 28, "")
-    delete_all_debtors(shop["tid"])
-    assert get_debtor(other, mine) is not None
-
-
-def test_delete_route_shows_the_refusal_and_keeps_the_debtor(shop):
+@pytest.fixture
+def client(shop):
     app = create_app()
     app.config.update(TESTING=True)
     client = app.test_client()
@@ -83,7 +49,277 @@ def test_delete_route_shows_the_refusal_and_keeps_the_debtor(shop):
                            follow_redirects=True)
     meta = re.search(r'name="csrf-token" content="([^"]+)"', response.get_data(as_text=True))
     client.environ_base["HTTP_X_CSRFTOKEN"] = meta.group(1)
-    response = client.post(f"/debtors/{shop['paid']}/delete", follow_redirects=True)
+    return client
+
+
+def rows(tid, sql, *args):
+    conn = get_conn(tid)
+    try:
+        return [dict(r) for r in conn.execute(sql, args)]
+    finally:
+        conn.close()
+
+
+def everything(tid):
+    """Every debtor and payment row, to prove a refused action changed nothing."""
+    return rows(tid, "SELECT * FROM debtors ORDER BY id"), rows(tid, "SELECT * FROM payment_history ORDER BY id")
+
+
+def credit_sale_debtor(tid):
+    conn = get_conn(tid)
+    try:
+        cid = conn.execute("INSERT INTO customers (name, phone) VALUES ('Credit Buyer', '071 000 0000')").lastrowid
+        pid = conn.execute("INSERT INTO products (code, name, selling_price, current_stock, deleted) "
+                           "VALUES ('CR', 'Tyre', 100, 5, 0)").lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+    complete_sale(tid, "credit-" + uuid4().hex, [{"type": "product", "id": pid, "quantity": 1}],
+                  customer_id=cid, payment_method="credit")
+    return rows(tid, "SELECT debtor_id FROM invoices")[0]["debtor_id"]
+
+
+def cancel(client, did, **form):
+    data = {"reason": "Captured twice by mistake", "password": PASSWORD, "confirm": "1"}
+    data.update(form)
+    return client.post(f"/debtors/{did}/cancel", data={k: v for k, v in data.items() if v is not None},
+                       follow_redirects=True)
+
+
+def cancellations(tid):
+    return rows(tid, "SELECT * FROM sync_audit_log WHERE sync_action='debt_cancelled'")
+
+
+# ── No deletion ────────────────────────────────────────────────────────────
+
+def test_the_deletion_functions_no_longer_exist():
+    for name in ("delete_debtor", "delete_all_debtors", "delete_debtors_by_ids"):
+        assert not hasattr(tenant_db, name), name
+
+
+@pytest.mark.parametrize("which", ["plain", "paid", "credit"])
+def test_the_delete_route_never_deletes_and_explains(shop, client, which):
+    did = credit_sale_debtor(shop["tid"]) if which == "credit" else shop[which]
+    before = everything(shop["tid"])
+    response = client.post(f"/debtors/{did}/delete", follow_redirects=True)
     assert response.status_code == 200
-    assert "recorded payments" in response.get_data(as_text=True)
-    assert get_debtor(shop["tid"], shop["paid"]) is not None
+    assert "Debtors cannot be deleted" in response.get_data(as_text=True)
+    assert everything(shop["tid"]) == before
+
+
+@pytest.mark.parametrize("url", ["/debtors/delete-all", "/debtors/delete-selected"])
+def test_bulk_deletion_endpoints_are_blocked(shop, client, url):
+    before = everything(shop["tid"])
+    response = client.post(url, json={"ids": [shop["plain"], shop["paid"]]})
+    assert response.status_code == 410 and response.json["ok"] is False
+    assert "cannot be deleted" in response.json["msg"]
+    assert everything(shop["tid"]) == before
+
+
+def test_delete_controls_are_gone_from_the_pages(shop, client):
+    listing = client.get("/debtors/").get_data(as_text=True)
+    for gone in ("openDeleteModal", "deleteModal", "/delete-all", "/delete-selected", "Delete ALL Debtors",
+                 f"/debtors/{shop['plain']}/delete"):
+        assert gone not in listing, gone
+    detail = client.get(f"/debtors/{shop['paid']}/detail").get_data(as_text=True)
+    assert "Delete this payment" not in detail and "deletePay" not in detail
+
+
+# ── Cancellation ───────────────────────────────────────────────────────────
+
+def test_cancelling_keeps_the_record_and_writes_the_reason(shop, client):
+    tid, did = shop["tid"], shop["plain"]
+    before = get_debtor(tid, did)
+    page = cancel(client, did, reason="  Entered for the wrong   customer  ").get_data(as_text=True)
+    assert "Debt cancelled" in page and "This debt was cancelled" in page
+    after = get_debtor(tid, did)
+    assert after["status"] == "CANCELLED" and after["is_paid"] == 1
+    for field in ("name", "phone", "email", "amount_owed", "total_paid_to_date", "date_of_purchase", "products_owed",
+                  "customer_id", "created_at"):
+        assert after[field] == before[field], field
+    audit = cancellations(tid)
+    assert len(audit) == 1 and audit[0]["debtor_id"] == did
+    assert audit[0]["new_value"] == "Entered for the wrong customer" and audit[0]["sync_source"] == shop["username"]
+    snapshot = json.loads(audit[0]["old_value"])
+    assert snapshot["amount_owed"] == 300 and snapshot["outstanding"] == 300 and snapshot["phone"] == "082 111 2222"
+    assert audit[0]["created_at"]
+    assert "Entered for the wrong customer" in page and "R 300.00" in page
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"password": "wrong-password"}, "Debt not cancelled: The password is incorrect"),
+    ({"password": None}, "Debt not cancelled: The password is incorrect"),
+    ({"confirm": None}, "Tick the confirmation box"),
+    ({"reason": ""}, "Debt not cancelled: Enter a reason"),
+    ({"reason": "oops"}, "Debt not cancelled: Enter a reason"),
+    ({"reason": "x" * 501}, "Debt not cancelled: Enter a reason"),
+])
+def test_cancelling_needs_password_confirmation_and_reason(shop, client, change, message):
+    before = everything(shop["tid"])
+    page = cancel(client, shop["plain"], **change).get_data(as_text=True)
+    assert message in page
+    assert everything(shop["tid"]) == before
+    assert not cancellations(shop["tid"])
+
+
+def test_repeated_wrong_passwords_are_locked_out(shop, client):
+    for _ in range(5):
+        cancel(client, shop["plain"], password="guess")
+    page = cancel(client, shop["plain"]).get_data(as_text=True)        # even the right password is refused now
+    assert "Too many incorrect passwords" in page
+    assert get_debtor(shop["tid"], shop["plain"])["status"] != "CANCELLED"
+
+
+@pytest.mark.parametrize("which, message", [
+    ("paid", "has recorded payments"),
+    ("credit", "comes from sale INV-"),
+])
+def test_debts_with_payments_or_a_sale_cannot_be_cancelled(shop, client, which, message):
+    did = credit_sale_debtor(shop["tid"]) if which == "credit" else shop[which]
+    before = everything(shop["tid"])
+    detail = client.get(f"/debtors/{did}/detail").get_data(as_text=True)
+    assert message in detail and 'id="cancelDebtForm"' not in detail
+    response = cancel(client, did)
+    assert response.status_code == 200 and message in response.get_data(as_text=True)
+    assert everything(shop["tid"]) == before
+
+
+def test_a_debt_closed_earlier_cannot_be_cancelled_and_stays_as_it_was(shop, client):
+    conn = get_conn(shop["tid"])
+    conn.execute("UPDATE debtors SET is_paid=1 WHERE id=?", (shop["plain"],))   # historical "Mark as paid" record
+    conn.commit(); conn.close()
+    before = everything(shop["tid"])
+    assert "already closed" in cancel(client, shop["plain"]).get_data(as_text=True)
+    assert everything(shop["tid"]) == before
+    assert "No Payments" in client.get("/debtors/paid").get_data(as_text=True)
+
+
+def test_a_cancelled_debt_cannot_be_cancelled_again(shop, client):
+    cancel(client, shop["plain"])
+    assert "already cancelled" in cancel(client, shop["plain"]).get_data(as_text=True)
+    assert len(cancellations(shop["tid"])) == 1
+
+
+# ── A cancelled debt is history, not money owed ────────────────────────────
+
+def test_cancelled_debts_leave_balances_and_reminders(shop, client):
+    tid = shop["tid"]
+    conn = get_conn(tid)
+    cid = conn.execute("INSERT INTO customers (name, phone) VALUES ('Linked Person', '')").lastrowid
+    conn.execute("UPDATE debtors SET customer_id=? WHERE id=?", (cid, shop["plain"]))
+    conn.commit(); conn.close()
+    before_stats = get_stats(tid)
+    assert customer_total_outstanding(tid, cid) == pytest.approx(300)
+    cancel(client, shop["plain"])
+    stats = get_stats(tid)
+    assert stats["active_debtors"] == before_stats["active_debtors"] - 1
+    assert stats["total_owed"] == pytest.approx(before_stats["total_owed"] - 300)
+    assert customer_total_outstanding(tid, cid) == 0
+    assert shop["plain"] not in [d["id"] for d in get_debtors_needing_reminders(tid)]
+    assert "No Payments" not in client.get("/debtors/").get_data(as_text=True)
+    assert "No Payments" not in client.get("/debtors/paid").get_data(as_text=True)
+    all_tab = client.get("/debtors/all").get_data(as_text=True)
+    assert "No Payments" in all_tab and "CANCELLED" in all_tab
+    profile = client.get(f"/customers/{cid}").get_data(as_text=True)
+    debts = profile.split('id="customer-debts"')[1].split('id="customer-payments"')[0]
+    assert "Cancelled" in debts and "Outstanding</span>" not in debts
+    assert 'id="viewInDebtors"' not in profile                      # no open debt to point to
+
+
+def test_the_scheduler_sends_nothing_for_a_cancelled_debt(shop, client, monkeypatch):
+    from app import reminder_scheduler
+    sent = []
+
+    def fake_send(tid, debtor, *args, **kwargs):
+        sent.append(debtor["id"])
+        return True, "ok"
+    monkeypatch.setattr(reminder_scheduler, "send_reminder", fake_send)
+    save_setting(shop["tid"], "reminders_enabled", "1")
+    cancel(client, shop["plain"])
+    reminder_scheduler.check_and_send_reminders(shop["tid"])
+    assert shop["plain"] not in sent
+    response = client.post(f"/debtors/{shop['plain']}/send")
+    assert response.json == {"ok": False, "msg": "This debt was cancelled, so no reminder is sent."}
+
+
+def test_the_cancelled_tab_shows_the_record(shop, client):
+    cancel(client, shop["plain"], reason="Customer was never invoiced")
+    page = client.get("/debtors/cancelled").get_data(as_text=True)
+    assert 'id="cancelledDebts"' in page and "Cancelled (1)" in page
+    row = page.split(f'data-cancelled="{shop["plain"]}"')[1].split("</tr>")[0]
+    for text in ("No Payments", "082 111 2222", "a@example.com", "R 300.00", "2026-09-01", "Customer was never invoiced",
+                 shop["username"]):
+        assert text in row, text
+    assert "Has Payments" not in page
+
+
+@pytest.mark.parametrize("attempt", ["payment", "edit", "edit_page", "field", "sync"])
+def test_a_cancelled_debt_cannot_be_changed_or_reopened(shop, client, attempt):
+    tid, did = shop["tid"], shop["plain"]
+    cancel(client, did)
+    before = everything(tid)
+    if attempt == "payment":
+        page = client.post(f"/debtors/{did}/record-payment", data={"amount": "50"}, follow_redirects=True)
+        assert "cannot be changed" in page.get_data(as_text=True)
+    elif attempt == "edit":
+        page = client.post(f"/debtors/{did}/edit", data={"name": "Changed", "amount_owed": "999"}, follow_redirects=True)
+        assert "cannot be changed" in page.get_data(as_text=True)
+    elif attempt == "edit_page":
+        assert client.get(f"/debtors/{did}/edit").status_code == 302
+    elif attempt == "field":
+        response = client.post(f"/debtors/{did}/update-field", json={"field": "amount_owed", "value": "999"})
+        assert response.json["ok"] is False and "cancelled" in response.json["msg"]
+    else:
+        from app.tenant_db import update_debtor_from_sync
+        assert update_debtor_from_sync(tid, did, "EXT-1", {"amount_owed": 999, "is_paid": 0}) is False
+    assert everything(tid) == before
+    assert len(rows(tid, "SELECT * FROM sync_audit_log")) == 1        # only the cancellation itself
+
+
+def test_the_statement_explains_a_cancelled_debt(shop, client):
+    cancel(client, shop["plain"])
+    from app.services.print_documents import debtor_statement
+    statement = debtor_statement(shop["tid"], shop["plain"])
+    assert [e["description"] for e in statement["entries"]] == ["Wheel alignment", "Debt cancelled"]
+    assert statement["paid"] == 0 and statement["outstanding"] == 0
+
+
+# ── Settling ───────────────────────────────────────────────────────────────
+
+def test_mark_as_paid_no_longer_closes_a_debt(shop, client):
+    before = everything(shop["tid"])
+    response = client.post(f"/debtors/{shop['plain']}/mark-paid", follow_redirects=True)
+    assert "Record a payment with the amount and method" in response.get_data(as_text=True)
+    assert everything(shop["tid"]) == before
+
+
+def test_recording_the_full_payment_settles_with_a_record(shop, client):
+    client.post(f"/debtors/{shop['plain']}/record-payment", data={"amount": "300", "payment_method": "eft"})
+    debtor = get_debtor(shop["tid"], shop["plain"])
+    assert debtor["is_paid"] == 1 and debtor["status"] == "PAID"
+    assert [(p["amount_paid"], p["payment_method"]) for p in
+            rows(shop["tid"], "SELECT * FROM payment_history WHERE debtor_id=?", shop["plain"])] == [(300, "eft")]
+
+
+# ── Shops and access ───────────────────────────────────────────────────────
+
+def test_cancellation_only_reaches_the_signed_in_shop(shop, client):
+    other, _ = _new_shop()
+    for i in range(6):
+        add_debtor(other, f"Their Debtor {i}", "", "", 100, "2026-09-01", "email", 28, "")
+    before_other = everything(other)
+    assert "Debtor not found" in cancel(client, 6).get_data(as_text=True)   # exists in the other shop only
+    cancel(client, shop["plain"])
+    client.post("/debtors/delete-all")
+    assert everything(other) == before_other
+    assert not cancellations(other)
+
+
+def test_routes_require_sign_in_and_csrf(shop):
+    app = create_app()
+    app.config.update(TESTING=True)
+    anonymous = app.test_client()
+    for url in (f"/debtors/{shop['plain']}/cancel", f"/debtors/{shop['plain']}/delete", "/debtors/delete-all",
+                "/debtors/delete-selected", f"/debtors/{shop['plain']}/mark-paid"):
+        assert anonymous.post(url).status_code in (302, 400), url
+    assert get_debtor(shop["tid"], shop["plain"])["status"] != "CANCELLED"
