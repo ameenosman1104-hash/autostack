@@ -784,7 +784,7 @@ async function doUpdateDebtorsFromFileHandle(file) {
     const message = `Ready to update debtors:\n\nAdded: ${result.added}\nUpdated: ${result.updated}\n\nContinue?`;
     if (confirm(message)) {
       syncDebtorModal.hide();
-      alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}`);
+      alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}${(result.needs_review || []).length ? `\n\nNot added, please check:\n- ${result.needs_review.map(r => r.reason).join('\n- ')}\nIf a row is a new debt, add it with Add Debtor.` : ''}`);
       setTimeout(() => location.reload(), 800);
     }
   } catch (err) {
@@ -889,7 +889,7 @@ async function doSyncFromDebtorConnection(connId, handleId) {
         const result = await syncResp.json();
 
         if (result.ok) {
-          alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}`);
+          alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}${(result.needs_review || []).length ? `\n\nNot added, please check:\n- ${result.needs_review.map(r => r.reason).join('\n- ')}\nIf a row is a new debt, add it with Add Debtor.` : ''}`);
           setTimeout(() => location.reload(), 800);
         } else {
           alert(`❌ ${result.msg}`);
@@ -915,7 +915,7 @@ async function doSyncFromDebtorConnection(connId, handleId) {
       const result = await syncResp.json();
 
       if (result.status === 'success') {
-        alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}`);
+        alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}${(result.needs_review || []).length ? `\n\nNot added, please check:\n- ${result.needs_review.map(r => r.reason).join('\n- ')}\nIf a row is a new debt, add it with Add Debtor.` : ''}`);
         setTimeout(() => location.reload(), 800);
       } else {
         alert(`❌ ${result.error}`);
@@ -986,7 +986,7 @@ async function doUpdateDebtorsFromFile() {
       await saveDebtorFileHandle(file);
       document.getElementById('debtorFileInput').value = '';
       syncDebtorModal.hide();
-      alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}`);
+      alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}${(result.needs_review || []).length ? `\n\nNot added, please check:\n- ${result.needs_review.map(r => r.reason).join('\n- ')}\nIf a row is a new debt, add it with Add Debtor.` : ''}`);
       setTimeout(() => location.reload(), 800);
     } else {
       btn.disabled = false;

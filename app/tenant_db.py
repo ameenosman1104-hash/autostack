@@ -521,19 +521,50 @@ def cancel_debtor(tid, did, reason, cancelled_by):
         conn.close()
 
 
-def matches_cancelled_debt(tid, name, amount):
-    """True if a cancelled debt has this name and amount: an import row for it must not re-create it."""
+def cancelled_debt_match(tid, name, amount, purchase_date=None, phone=""):
+    """Compare an imported row without a source key with the shop's cancelled debts.
+
+    Returns None when no cancelled debt has this name and amount. Returns {"kind": "same", ...} when one also has the
+    same purchase date (and no conflicting phone number): the row is that cancelled debt and must not be re-created.
+    Otherwise returns {"kind": "ambiguous", ...}: the row may be a new debt or the cancelled one, so a person decides.
+    """
     try:
         amount = round(float(amount or 0), 2)
     except (TypeError, ValueError):
-        return False
+        return None
     conn = get_conn(tid)
     try:
-        return conn.execute("""SELECT 1 FROM debtors WHERE status=? AND LOWER(TRIM(name))=LOWER(TRIM(?))
-                               AND ABS(COALESCE(amount_owed,0) - ?) < 0.005 LIMIT 1""",
-                            (CANCELLED, str(name or ""), amount)).fetchone() is not None
+        candidates = [dict(r) for r in conn.execute(
+            """SELECT id, name, phone, amount_owed, date_of_purchase FROM debtors WHERE status=?
+               AND LOWER(TRIM(name))=LOWER(TRIM(?)) AND ABS(COALESCE(amount_owed,0) - ?) < 0.005 ORDER BY id""",
+            (CANCELLED, str(name or ""), amount))]
     finally:
         conn.close()
+    if not candidates:
+        return None
+
+    def digits(value):
+        return "".join(ch for ch in str(value or "") if ch.isdigit())[-9:]
+    for c in candidates:
+        phones_agree = not digits(phone) or not digits(c["phone"]) or digits(phone) == digits(c["phone"])
+        if purchase_date and (c["date_of_purchase"] or "")[:10] == str(purchase_date)[:10] and phones_agree:
+            return {"kind": "same", "debtor": c}
+    return {"kind": "ambiguous", "debtor": candidates[0]}
+
+
+def import_purchase_date(text, preferred_format=None):
+    """A purchase date read from an imported file, as YYYY-MM-DD, or None. A missing date is never invented."""
+    text = str(text or "").strip()
+    if not text:
+        return None
+    if len(text) >= 19 and text[10] in " T":            # spreadsheet date-time, e.g. 2026-09-01 00:00:00
+        text = text[:10]
+    for fmt in [f for f in (preferred_format, "%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%d-%m-%Y") if f]:
+        try:
+            return datetime.strptime(text, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
 
 
 def get_cancellation(tid, did):

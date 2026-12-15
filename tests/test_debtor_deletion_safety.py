@@ -393,7 +393,8 @@ def test_the_import_wizard_never_recreates_a_cancelled_debt(shop, client, dup):
 def test_update_from_file_never_reopens_or_recreates_a_cancelled_debt(shop, client):
     import io
     before = _cancel_plain(shop, client)
-    csv = "Name,Email,Amount\nNo Payments,new@example.com,300\nHas Payments,paid@example.com,500\n"
+    csv = ("Name,Email,Amount,Date\nNo Payments,new@example.com,300,2026-09-01\n"
+           "Has Payments,paid@example.com,500,2026-09-01\n")
     response = client.post("/debtors/sync-from-file", data={"file": (io.BytesIO(csv.encode()), "debtors.csv")},
                            content_type="multipart/form-data")
     assert response.status_code == 200 and response.json["ok"], response.json
@@ -431,3 +432,94 @@ def test_outstanding_is_the_default_view(shop, client):
     page = client.get("/debtors/").get_data(as_text=True)
     assert "No Payments" in page and "Has Payments" not in page
     assert re.search(r'class="nav-link active"[^>]*href="[^"]*/debtors/active"', page)
+
+
+# ── Cancelled-debt matching and purchase dates in file imports ─────────────
+
+def test_matching_needs_name_amount_and_date_and_flags_the_rest(shop, client):
+    from app.tenant_db import cancelled_debt_match
+    tid = shop["tid"]
+    cancel(client, shop["plain"])                       # "No Payments", R300, 2026-09-01, 082 111 2222
+    assert cancelled_debt_match(tid, " no PAYMENTS ", "300.00", "2026-09-01", "+27 82 111 2222")["kind"] == "same"
+    assert cancelled_debt_match(tid, "No Payments", 300, "2026-09-01", "")["kind"] == "same"
+    assert cancelled_debt_match(tid, "No Payments", 300, "2026-12-01")["kind"] == "ambiguous"     # new debt?
+    assert cancelled_debt_match(tid, "No Payments", 300, None)["kind"] == "ambiguous"             # no date
+    assert cancelled_debt_match(tid, "No Payments", 300, "2026-09-01", "071 999 8888")["kind"] == "ambiguous"
+    assert cancelled_debt_match(tid, "No Payments", 301, "2026-09-01") is None
+    assert cancelled_debt_match(tid, "Someone Else", 300, "2026-09-01") is None
+    assert cancelled_debt_match(tid, "Has Payments", 500, "2026-09-01") is None                   # not cancelled
+
+
+@pytest.mark.parametrize("dup", ["skip", "overwrite", "add"])
+def test_the_wizard_flags_a_possible_new_debt_instead_of_skipping_it(shop, client, dup):
+    before = _cancel_plain(shop, client)
+    later = {"name": "No Payments", "phone": "082 111 2222", "amount_owed": "300", "date_of_purchase": "2026-12-01",
+             "reminder_days": "28"}
+    page = _wizard_import(client, [later], dup).get_data(as_text=True)
+    assert "Not imported, please check" in page and "No Payments R 300.00 (2026-12-01)" in page
+    assert "If a row is a new debt, add it with Add Debtor" in page
+    assert everything(shop["tid"]) == before
+    other_amount = dict(later, amount_owed="450")
+    _wizard_import(client, [other_amount], dup)
+    assert rows(shop["tid"], "SELECT amount_owed, date_of_purchase, status FROM debtors WHERE amount_owed=450") == \
+        [{"amount_owed": 450, "date_of_purchase": "2026-12-01", "status": "DUE"}]
+
+
+def _update_from_file(client, csv_text, name="debtors.csv"):
+    import io
+    return client.post("/debtors/sync-from-file", data={"file": (io.BytesIO(csv_text.encode()), name)},
+                       content_type="multipart/form-data")
+
+
+def test_update_from_file_adds_new_debtors_with_the_files_purchase_date(shop, client):
+    csv = ("Name,Email,Amount,Purchase Date\n"
+           "Iso Date,i@example.com,120,2026-10-05\n"
+           "Sa Date,s@example.com,80.50,07/11/2026\n"
+           "Sheet Date,x@example.com,60,2026-11-09 00:00:00\n")
+    response = _update_from_file(client, csv)
+    assert response.status_code == 200 and response.json["ok"], response.json
+    assert response.json["added"] == 3 and response.json["needs_review"] == []
+    added = {d["name"]: (d["amount_owed"], d["date_of_purchase"]) for d in
+             rows(shop["tid"], "SELECT * FROM debtors WHERE name IN ('Iso Date', 'Sa Date', 'Sheet Date')")}
+    assert added == {"Iso Date": (120, "2026-10-05"), "Sa Date": (80.5, "2026-11-07"), "Sheet Date": (60, "2026-11-09")}
+
+
+@pytest.mark.parametrize("csv", [
+    "Name,Email,Amount\nNo Date,n@example.com,75\n",                         # no date column at all
+    "Name,Email,Amount,Date\nNo Date,n@example.com,75,\n",                   # empty date
+    "Name,Email,Amount,Date\nNo Date,n@example.com,75,sometime\n",           # unreadable date
+])
+def test_update_from_file_never_invents_a_purchase_date(shop, client, csv):
+    before = everything(shop["tid"])
+    response = _update_from_file(client, csv)
+    assert response.status_code == 200 and response.json["ok"] and response.json["added"] == 0
+    assert response.json["needs_review"] == [{"name": "No Date", "amount": 75.0, "date": "",
+                                              "reason": "No Date R 75.00 has no valid purchase date in the file"}]
+    assert everything(shop["tid"]) == before
+
+
+def test_update_from_file_flags_a_possible_new_debt_like_a_cancelled_one(shop, client):
+    before = _cancel_plain(shop, client)
+    response = _update_from_file(client, "Name,Amount,Date\nNo Payments,300,2026-12-01\n")
+    assert response.json["ok"] and response.json["added"] == 0 and response.json["skipped_cancelled"] == 0
+    [flagged] = response.json["needs_review"]
+    assert flagged["name"] == "No Payments" and "same name and amount as a cancelled debt dated 2026-09-01" in \
+        flagged["reason"]
+    assert everything(shop["tid"]) == before
+
+
+def test_external_sync_uses_the_source_key_not_the_name(shop, client):
+    from app.services.excel_sync import detect_and_apply_changes
+    conn = get_conn(shop["tid"])
+    conn.execute("UPDATE debtors SET external_key='INV-9', external_source='api', sync_status='synced' WHERE id=?",
+                 (shop["plain"],))
+    conn.commit(); conn.close()
+    _cancel_plain(shop, client)
+    mapping = {"name": "Name", "amount_owed": "Amount", "date_of_purchase": "Date"}
+    stats = detect_and_apply_changes(shop["tid"], "api", {}, mapping, "Key", snapshot_data=[
+        {"Key": "INV-9", "Name": "No Payments", "Amount": "300", "Date": "2026-09-01"},     # the cancelled one
+        {"Key": "INV-10", "Name": "No Payments", "Amount": "300", "Date": "2026-12-01"}])   # a new invoice
+    assert stats["skipped_cancelled"] == 1 and stats["added"] == 1 and not stats["errors"], stats
+    new = rows(shop["tid"], "SELECT status, external_key FROM debtors WHERE external_key='INV-10'")
+    assert new == [{"status": "DUE", "external_key": "INV-10"}]
+    assert get_debtor(shop["tid"], shop["plain"])["status"] == "CANCELLED"

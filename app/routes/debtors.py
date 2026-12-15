@@ -5,7 +5,7 @@ from flask_login import login_required, current_user
 from ..tenant_db import (get_all_debtors, get_debtor, get_debtor_by_name,
                           add_debtor, update_debtor, CANCELLED, DebtorCancelled, DebtorCancellationBlocked,
                           cancel_debtor, cancellation_blocker, get_cancellation, get_cancelled_debtors,
-                          matches_cancelled_debt,
+                          cancelled_debt_match, import_purchase_date,
                           get_conn, shop_business_today,
                           next_reminder, save_setting, get_all_settings, get_setting,
                           add_payment, get_payment_history, get_debtor_payment_summary,
@@ -520,6 +520,12 @@ def _save_dbt_connection(tid, name, cfg):
     save_setting(tid, "saved_dbt_connections", json.dumps(conns))
 
 
+def _review_line(name, amount, purchase_date, cancelled):
+    """One row held back for a person to check, because it looks like a cancelled debt."""
+    return (f"{name} R {float(amount or 0):.2f} ({purchase_date or 'no date'}) has the same name and amount as a "
+            f"cancelled debt dated {cancelled.get('date_of_purchase') or 'unknown'}")
+
+
 @debtors_bp.route("/import", methods=["GET", "POST"])
 @login_required
 def import_debtors():
@@ -728,6 +734,7 @@ def import_debtors():
                 return d
 
             imported = skipped = skipped_cancelled = 0
+            needs_review = []
             for i, row in enumerate(rows):
                 if str(i) in dels:
                     continue
@@ -749,10 +756,18 @@ def import_debtors():
                         notify_method    = fv("notify_method") or "email",
                         reminder_days    = int(fv("reminder_days") or 14),
                     )
-                    if matches_cancelled_debt(tid, name, kwargs["amount_owed"]):
+                    match = cancelled_debt_match(tid, name, kwargs["amount_owed"], kwargs["date_of_purchase"],
+                                                 kwargs["phone"])
+                    if match and match["kind"] == "same":
                         # The same debt was cancelled: an import never re-creates it, whatever the duplicate setting.
                         skipped += 1
                         skipped_cancelled += 1
+                        continue
+                    if match:
+                        # Same name and amount as a cancelled debt but a different date or phone: a person decides.
+                        skipped += 1
+                        needs_review.append(_review_line(name, kwargs["amount_owed"], kwargs["date_of_purchase"],
+                                                         match["debtor"]))
                         continue
                     if dup_handling == "overwrite":
                         existing = get_debtor_by_name(tid, name)
@@ -781,6 +796,10 @@ def import_debtors():
             if skipped_cancelled:
                 flash(f"{skipped_cancelled} row(s) match cancelled debts and were not re-created. "
                       "Cancelled debts stay under the Cancelled tab.", "info")
+            if needs_review:
+                flash("Not imported, please check: " + "; ".join(needs_review[:20])
+                      + (f"; and {len(needs_review) - 20} more" if len(needs_review) > 20 else "")
+                      + ". If a row is a new debt, add it with Add Debtor.", "warning")
             return redirect(url_for("debtors.index"))
 
     return render_template("debtors_import.html", phase="upload",
@@ -926,6 +945,7 @@ def sync_from_file():
 
         # Process rows
         updated = added = skipped_cancelled = 0
+        needs_review = []
         for row in rows:
             name = _v(mapping.get("name", ""), row)
             if not name:
@@ -953,11 +973,23 @@ def sync_from_file():
                 if updates:
                     update_debtor(tid, existing["id"], **updates)
                     updated += 1
-            elif matches_cancelled_debt(tid, name, amt):
-                skipped_cancelled += 1          # the same debt was cancelled: never re-create it
             else:
-                # Add new debtor
-                did = add_debtor(tid, name, email=email, phone=phone, amount_owed=amt)
+                # A new debtor needs its real purchase date from the file; a missing date is never invented.
+                purchase_date = import_purchase_date(_v(mapping.get("date_of_purchase", ""), row))
+                match = cancelled_debt_match(tid, name, amt, purchase_date, phone)
+                if match and match["kind"] == "same":
+                    skipped_cancelled += 1      # the same debt was cancelled: never re-create it
+                    continue
+                if match:
+                    needs_review.append({"name": name, "amount": amt, "date": purchase_date or "",
+                                         "reason": _review_line(name, amt, purchase_date, match["debtor"])})
+                    continue
+                if not purchase_date:
+                    needs_review.append({"name": name, "amount": amt, "date": "",
+                                         "reason": f"{name} R {amt:.2f} has no valid purchase date in the file"})
+                    continue
+                did = add_debtor(tid, name, email=email, phone=phone, amount_owed=amt,
+                                 date_of_purchase=purchase_date)
                 if did:
                     added += 1
 
@@ -977,7 +1009,8 @@ def sync_from_file():
             except Exception as e:
                 current_app.logger.warning(f"Could not update connection metadata: {e}")
 
-        return jsonify(ok=True, added=added, updated=updated, skipped_cancelled=skipped_cancelled)
+        return jsonify(ok=True, added=added, updated=updated, skipped_cancelled=skipped_cancelled,
+                       needs_review=needs_review)
     except Exception as e:
         return jsonify(ok=False, msg=str(e)), 400
 
