@@ -437,3 +437,134 @@ def test_pos_offers_similar_customers_before_creating(live):
         assert len(customers()) == 1
         assert not errors, errors
         browser.close()
+
+
+# ── Deployment safeguards ──────────────────────────────────────────────────
+
+def _ledger(pid):
+    return {"invoices": q("SELECT COUNT(*) n FROM invoices")[0]["n"],
+            "debtors": q("SELECT COUNT(*) n FROM debtors")[0]["n"],
+            "stock": q("SELECT current_stock FROM products WHERE id=?", pid)[0]["current_stock"]}
+
+
+def _credit_quote(cid, qty=2):
+    from app.services import quotations as engine
+    pid = product(code="CR-1", price=100.0, stock=10)
+    created = engine.create_quotation(TID, {
+        "customer_id": cid, "quote_date": TODAY.isoformat(), "expiry_date": (TODAY + timedelta(days=10)).isoformat(),
+        "items": [{"item_type": "product", "product_id": pid, "quantity": qty, "unit_price": 100.0, "discount_pct": 0}]},
+        "tester", True)
+    engine.set_status(TID, created["id"], "sent", "tester")
+    engine.set_status(TID, created["id"], "accepted", "tester")
+    return created["id"], pid
+
+
+def test_repeated_credit_conversion_creates_one_sale_one_debtor_one_stock_deduction(app, client, auth_headers):
+    save_setting(TID, "quote_staff_can_convert", "1")
+    qid, pid = _credit_quote(customer())
+    first = client.post(f"/quotations/{qid}/convert", json={"payment_method": "credit"}).json
+    for _ in range(3):
+        again = client.post(f"/quotations/{qid}/convert", json={"payment_method": "credit"}).json
+        assert again["success"] and again["duplicate"] and again["invoice_id"] == first["invoice_id"]
+    assert _ledger(pid) == {"invoices": 1, "debtors": 1, "stock": 8}
+    assert q("SELECT amount_owed FROM debtors") == [{"amount_owed": 200.0}]
+
+
+def test_simultaneous_credit_conversions_create_one_sale_one_debtor_one_stock_deduction(app):
+    from app.main_db import get_conn as main_conn
+    from app.services import quotations as engine
+    conn = main_conn()
+    conn.execute("INSERT INTO tenants (id, business_name, username, password_hash) VALUES (10, 'Shop', 'u', 'x')")
+    conn.commit(); conn.close()
+    qid, pid = _credit_quote(customer())
+    barrier, results, errors = threading.Barrier(8), [], []
+
+    def go():
+        barrier.wait()
+        try:
+            results.append(engine.convert_to_sale(TID, qid, "cashier", "credit")["invoice_id"])
+        except Exception as exc:                                       # a refused duplicate is acceptable, not a sale
+            errors.append(str(exc))
+    threads = [threading.Thread(target=go) for _ in range(8)]
+    [t.start() for t in threads]; [t.join() for t in threads]
+    assert results and len(set(results)) == 1, (results, errors)
+    assert _ledger(pid) == {"invoices": 1, "debtors": 1, "stock": 8}
+    assert q("SELECT status, converted_invoice_id FROM quotations") == [{"status": "converted",
+                                                                          "converted_invoice_id": results[0]}]
+
+
+def _debtor_financials(did):
+    from app.tenant_db import get_debtor_payment_summary
+    row = q("SELECT * FROM debtors WHERE id=?", did)[0]
+    row.pop("customer_id"); row.pop("updated_at", None)
+    return {"debtor": row, "payments": q("SELECT * FROM payment_history WHERE debtor_id=? ORDER BY id", did),
+            "summary": get_debtor_payment_summary(TID, did),
+            "all_debtors": sorted((d["id"], d["amount_owed"], d["total_paid_to_date"], d["is_paid"])
+                                  for d in q("SELECT * FROM debtors"))}
+
+
+@pytest.mark.parametrize("how", ["link", "create"])
+def test_linking_a_debtor_never_changes_its_money(app, client, auth_headers, how):
+    from app.tenant_db import add_payment, customer_total_outstanding
+    cid = customer(name="Existing", phone="")
+    did = debtor(name="Mpho Sithole", phone="074 333 2222", owed=1500)
+    other = debtor(name="Someone Else", phone="", owed=90)
+    add_payment(TID, did, 400, TODAY.isoformat(), "eft", "deposit")
+    add_payment(TID, did, 100, TODAY.isoformat(), "cash", "")
+    before = _debtor_financials(did)
+    if how == "link":
+        client.post(f"/debtors/{did}/link-customer", data={"customer_id": str(cid)})
+        target = cid
+    else:
+        client.post(f"/debtors/{did}/create-customer")
+        target = q("SELECT id FROM customers WHERE name='Mpho Sithole'")[0]["id"]
+    assert q("SELECT customer_id FROM debtors WHERE id=?", did) == [{"customer_id": target}]
+    assert _debtor_financials(did) == before
+    assert q("SELECT customer_id FROM debtors WHERE id=?", other) == [{"customer_id": None}]
+    assert customer_total_outstanding(TID, target) == pytest.approx(1000.0)
+
+
+def test_vehicle_copy_is_all_or_nothing(app, client, auth_headers):
+    customer(name="A", phone="", reg="AA 111")
+    customer(name="B", phone="", reg="BB 222")
+    q("CREATE TRIGGER fail_copy BEFORE INSERT ON vehicles WHEN NEW.registration='BB222' "
+      "BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+    from app.services.customer_rules import sync_legacy_vehicles
+    with pytest.raises(Exception, match="injected failure"):
+        sync_legacy_vehicles(TID)
+    assert q("SELECT * FROM vehicles") == [] and get_setting(TID, "customer_vehicles_synced", "") == ""
+    q("DROP TRIGGER fail_copy")
+    sync_legacy_vehicles(TID)
+    assert sorted(r["registration"] for r in q("SELECT registration FROM vehicles")) == ["AA111", "BB222"]
+
+
+def test_vehicle_copy_is_safe_to_repeat_and_run_at_once(app):
+    from app.services.customer_rules import sync_legacy_vehicles
+    owner = customer(name="Owner", phone="")
+    q("INSERT INTO vehicles (customer_id, registration) VALUES (?, 'KZN1')", owner)
+    customer(name="Typed A", phone="", reg="KZN 1, FS 9")
+    customer(name="Typed B", phone="", reg="LP 5")
+    customer(name="Typed C", phone="", reg="lp-5")
+    customers_before = q("SELECT * FROM customers ORDER BY id")
+    barrier = threading.Barrier(6)
+
+    def go():
+        barrier.wait()
+        sync_legacy_vehicles(TID)
+    threads = [threading.Thread(target=go) for _ in range(6)]
+    [t.start() for t in threads]; [t.join() for t in threads]
+    save_setting(TID, "customer_vehicles_synced", "")                  # even a forced re-run adds nothing new
+    sync_legacy_vehicles(TID)
+    vehicles = sorted((r["registration"], r["customer_id"]) for r in q("SELECT * FROM vehicles"))
+    typed_a = q("SELECT id FROM customers WHERE name='Typed A'")[0]["id"]
+    assert vehicles == [("FS9", typed_a), ("KZN1", owner)]             # conflicts are left for a person to resolve
+    assert q("SELECT * FROM customers ORDER BY id") == customers_before
+    from app.services.customer_rules import vehicle_conflicts
+    conn = get_conn(TID)
+    try:
+        flagged = {c["registration"] for name in ("Typed A", "Typed B", "Typed C")
+                   for c in vehicle_conflicts(conn, dict(conn.execute("SELECT * FROM customers WHERE name=?",
+                                                                       (name,)).fetchone()))}
+    finally:
+        conn.close()
+    assert flagged == {"KZN1", "LP5"}
