@@ -5,6 +5,20 @@
   <div class="card-body">
     <form method="POST" data-autosave="true">
 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if not debtor %}
+      <div class="mb-3 position-relative" id="debtorCustomerPick">
+        <label class="form-label fw-semibold">Existing customer <span class="text-muted fw-normal">(optional)</span></label>
+        <input type="hidden" name="customer_id" id="debtorCustomerId">
+        <input type="search" class="form-control" id="debtorCustomerSearch" autocomplete="off"
+               placeholder="Find a customer: name, phone or registration">
+        <div class="list-group position-absolute w-100" id="debtorCustomerResults" style="z-index:30"></div>
+        <div class="small mt-1" id="debtorCustomerChosen"></div>
+        <div class="form-check mt-2" id="debtorCreateCustomer">
+          <input class="form-check-input" type="checkbox" name="create_customer" value="1" id="createCustomerCheck">
+          <label class="form-check-label" for="createCustomerCheck">Not an existing customer — also create a customer from these details</label>
+        </div>
+      </div>
+      {% endif %}
       <div class="mb-3">
         <label class="form-label fw-semibold">Customer Name *</label>
         <input type="text" name="name" class="form-control" value="{{ debtor.name if debtor else '' }}" required>
@@ -68,4 +82,42 @@
     </form>
   </div>
 </div>
+{% if not debtor %}
+<script>
+// Choosing an existing customer links the new debt to them and fills in their contact details.
+(function () {
+  var input = document.getElementById('debtorCustomerSearch'), box = document.getElementById('debtorCustomerResults'), timer;
+  var form = input.form, chosen = document.getElementById('debtorCustomerChosen'), create = document.getElementById('debtorCreateCustomer');
+  function pick(c) {
+    document.getElementById('debtorCustomerId').value = c ? c.id : '';
+    box.replaceChildren(); input.value = '';
+    create.hidden = !!c; if (c) document.getElementById('createCustomerCheck').checked = false;
+    chosen.replaceChildren();
+    if (!c) return;
+    chosen.append('Linked to ' + c.name + ' ');
+    var clear = Object.assign(document.createElement('button'), {type: 'button', className: 'btn btn-link btn-sm p-0', textContent: 'change'});
+    clear.onclick = function () { pick(null); };
+    chosen.append(clear);
+    form.elements.name.value = c.name;
+    if (c.phone) form.elements.phone.value = c.phone;
+    if (c.email) form.elements.email.value = c.email;
+  }
+  input.addEventListener('input', function () {
+    clearTimeout(timer);
+    timer = setTimeout(async function () {
+      box.replaceChildren();
+      var term = input.value.trim();
+      if (term.length < 2) return;
+      var rows = await fetch('{{ url_for("customers.search_api") }}?q=' + encodeURIComponent(term)).then(function (r) { return r.ok ? r.json() : []; }).catch(function () { return []; });
+      rows.slice(0, 8).forEach(function (c) {
+        var b = Object.assign(document.createElement('button'), {type: 'button', className: 'list-group-item list-group-item-action small',
+          textContent: c.name + (c.phone ? ' · ' + c.phone : '') + ((c.vehicles || []).length ? ' · ' + c.vehicles.join(', ') : '')});
+        b.onclick = function () { pick(c); };
+        box.append(b);
+      });
+    }, 250);
+  });
+})();
+</script>
+{% endif %}
 {% endblock %}

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% from "_customer_link.html" import customer_link, customer_link_script %}
+{% block content %}
+<div class="d-flex align-items-center justify-content-between mb-3 flex-wrap gap-2">
+  <div>
+    <div class="page-title mb-0"><i class="bi bi-link-45deg me-2"></i>Link debtors to customers</div>
+    <small class="text-muted">{{ total }} debtor(s) are not linked to a customer. Nothing is linked automatically: choose a
+      suggested customer (the same phone number is shown first), search, or create a new customer.</small>
+  </div>
+  <a href="{{ url_for('debtors.index') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-chevron-left me-1"></i>Debtors</a>
+</div>
+{% for d in rows %}
+<div class="card mb-2 debtor-link-row" data-debtor="{{ d.id }}">
+  <div class="card-body py-2">
+    <div class="row g-2 align-items-start">
+      <div class="col-md-4">
+        <a href="{{ url_for('debtors.detail', did=d.id) }}" class="fw-semibold">{{ d.name }}</a>
+        {% if d.is_paid %}<span class="badge bg-secondary ms-1">Paid</span>{% endif %}
+        <div class="small text-muted">{{ d.phone or 'No phone' }}{% if d.email %} · {{ d.email }}{% endif %}</div>
+        <div class="small text-muted">R {{ "%.2f"|format(d.amount_owed or 0) }} · {{ d.date_of_purchase or '' }}</div>
+      </div>
+      <div class="col-md-8">
+        {{ customer_link(None, d.suggestions, url_for('debtors.link_customer', did=d.id),
+                         url_for('debtors.create_customer', did=d.id), url_for('debtors.customer_links'), compact=True) }}
+      </div>
+    </div>
+  </div>
+</div>
+{% else %}
+<div class="card"><div class="card-body text-center text-muted py-4">Every debtor is linked to a customer.</div></div>
+{% endfor %}
+{% if total > rows|length %}<p class="small text-muted mt-2">Showing the first {{ rows|length }}; link these to see more.</p>{% endif %}
+{{ customer_link_script() }}
+{% endblock %}

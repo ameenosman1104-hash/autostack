@@ -1129,7 +1129,9 @@
             const saveButton = e.currentTarget;
             if (saveButton.disabled) return;
             saveButton.disabled = true;
+            let confirmSimilar = false;
             try {
+              for (;;) {
                 const res = await fetch('/customers/add-json', {
                     method: 'POST',
                     headers: {
@@ -1140,7 +1142,8 @@
                         name,
                         phone: phone || null,
                         email: email || null,
-                        vehicle_registration: registration || null
+                        vehicle_registration: registration || null,
+                        confirm_similar: confirmSimilar
                     })
                 });
 
@@ -1164,6 +1167,20 @@
                     document.getElementById('newCustomerEmail').value = '';
                     document.getElementById('newCustomerRegistration').value = '';
                     showStatus(`Customer '${data.customer.name}' created and selected`, 'success');
+                    if (data.vehicle_conflicts && data.vehicle_conflicts.length) {
+                        alert(data.vehicle_conflicts.map(v => `Registration ${v.registration} is already registered to ${v.owner_name || 'another customer'}; it was not moved.`).join('\n'));
+                    }
+                } else if (data.similar_customers && !confirmSimilar) {
+                    // Same email or name: let the user pick the existing customer, or confirm a different person.
+                    const list = data.similar_customers;
+                    const lines = list.map((c, i) => `${i + 1}. ${c.name}${c.phone ? ' · ' + c.phone : ''} (${c.reason})`).join('\n');
+                    const pick = prompt(`Similar customers already exist:\n${lines}\n\nType a number to select that customer, or type NEW to create a different customer.`, '1');
+                    if (pick && pick.trim().toUpperCase() === 'NEW') { confirmSimilar = true; continue; }
+                    const chosen = list[parseInt(pick, 10) - 1];
+                    if (chosen) {
+                        selectCustomer(chosen.id, chosen.name, chosen.phone, '');
+                        document.getElementById('newCustomerModal').style.display = 'none';
+                    }
                 } else if (data.existing_customer) {
                     // The number already belongs to a customer: offer to select them rather than create a duplicate.
                     const c = data.existing_customer;
@@ -1174,6 +1191,8 @@
                 } else {
                     alert(data.error || "Could not save the customer. Try again.");
                 }
+                break;
+              }
             } catch (err) {
                 alert("Could not confirm the save. Retry with the same phone number.");
             } finally {

@@ -12,6 +12,22 @@
   <div class="card-body">
     <form method="post" novalidate>
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if similar %}
+      <div class="alert alert-warning" id="similarCustomers">
+        <div class="fw-semibold mb-1">Similar customers already exist</div>
+        <ul class="mb-2">
+          {% for c in similar %}
+          <li><a href="{{ url_for('customers.detail', cid=c.id) }}">{{ c.name }}</a>
+            {% if c.phone %}· {{ c.phone }}{% endif %}{% if c.email %} · {{ c.email }}{% endif %}
+            <span class="small">({{ c.reason }})</span></li>
+          {% endfor %}
+        </ul>
+        <div class="form-check">
+          <input class="form-check-input" type="checkbox" name="confirm_similar" value="1" id="confirmSimilar">
+          <label class="form-check-label" for="confirmSimilar">This is a different person — create a new customer</label>
+        </div>
+      </div>
+      {% endif %}
       <!-- Customer Name (Required) -->
       <div class="mb-3">
         <label for="name" class="form-label">
@@ -44,11 +60,11 @@
 
       <!-- Vehicle Registration -->
       <div class="mb-3">
-        <label for="vehicle_registration" class="form-label">Vehicle Registration</label>
+        <label for="vehicle_registration" class="form-label">Vehicle Registration(s)</label>
         <input type="text" class="form-control" id="vehicle_registration" name="vehicle_registration"
                value="{{ customer.vehicle_registration if customer else '' }}"
                placeholder="e.g., CA 123 ABC">
-        <small class="form-text text-muted">Optional. Useful for identifying repeat customers in tyre shops.</small>
+        <small class="form-text text-muted">Optional. Separate several with commas. Each is added to the customer's vehicles; more vehicles can be added on the customer's page.</small>
       </div>
 
       <!-- Notes -->

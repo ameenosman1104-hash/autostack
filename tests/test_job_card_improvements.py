@@ -135,11 +135,17 @@ class TestNewCustomer:
                           "clerk", False)
 
     def test_same_name_with_a_different_phone_is_allowed(self, shop):
-        result = jc.create_job(shop["tid"], {"new_customer": {"name": "Thabo Mokoena", "phone": "0700000001"},
-                                             "new_vehicle": {"registration": "TM00001"},
-                                             "items": [{"item_type": "service", "service_id": shop["service"], "quantity": 1}]},
-                               "clerk", False)
-        assert result["id"]
+        # The same name is offered as a suggestion first (never merged); the user confirms it is a different person.
+        job = {"new_customer": {"name": "Thabo Mokoena", "phone": "0700000001"},
+               "new_vehicle": {"registration": "TM00001"},
+               "items": [{"item_type": "service", "service_id": shop["service"], "quantity": 1}]}
+        before = _count(shop["tid"], "customers")
+        with pytest.raises(jc.JobCardError, match="Similar customers already exist") as offered:
+            jc.create_job(shop["tid"], job, "clerk", False)
+        assert offered.value.similar and _count(shop["tid"], "customers") == before
+        job["new_customer"]["confirm_similar"] = True
+        result = jc.create_job(shop["tid"], job, "clerk", False)
+        assert result["id"] and _count(shop["tid"], "customers") == before + 1
 
 
 class TestTenantIsolationOfCustomers:

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_customer_link.html" import customer_link, customer_link_script %}
 {% block content %}
 {% set h = q.header %}
 {% set sym = shop.currency %}
@@ -11,7 +12,15 @@
     </div>
     <div class="d-flex flex-wrap gap-2">
       {% if h.status == 'draft' %}<a class="btn btn-outline-secondary" href="{{ url_for('quotations.index') }}{{ h.id }}/edit">Edit draft</a>{% endif %}
-      {% if h.status == 'accepted' and can_convert %}<button type="button" class="btn btn-primary" id="convertBtn">Convert to Sale</button>{% endif %}
+      {% if h.status == 'accepted' and can_convert %}
+      <div class="input-group w-auto">
+        <select class="form-select" id="convertMethod" aria-label="Payment method">
+          <option value="cash">Cash</option><option value="card">Card</option><option value="eft">EFT</option>
+          <option value="credit"{% if not h.customer_id %} disabled{% endif %}>Credit (account){% if not h.customer_id %} — link a customer first{% endif %}</option>
+        </select>
+        <button type="button" class="btn btn-primary" id="convertBtn">Convert to Sale</button>
+      </div>
+      {% endif %}
       <a class="btn btn-outline-dark" target="_blank" href="{{ url_for('quotations.index') }}{{ h.id }}/print?autoprint=1">Print</a>
       <a class="btn btn-outline-dark" id="pdfLink" href="{{ url_for('quotations.index') }}{{ h.id }}/pdf">Download PDF</a>
       {% if wa_url %}
@@ -31,6 +40,12 @@
       <div class="fw-semibold">{{ h.customer_name }}</div>
       <div>{{ h.customer_phone }}</div>
       <div>{{ h.customer_email }}</div>
+      {% if linked_customer or h.status != 'converted' %}
+      <div class="mt-2 no-print" id="quoteCustomerLink">
+        {{ customer_link(linked_customer, customer_suggestions, url_for('quotations.link_customer', qid=h.id),
+                         url_for('quotations.create_customer', qid=h.id), url_for('quotations.view', qid=h.id)) }}
+      </div>
+      {% endif %}
     </div>
     <div class="col-md-6 text-md-end">
       <div>Quote date: {{ h.quote_date }}</div>
@@ -90,9 +105,10 @@
     window.open(this.dataset.wa, '_blank', 'noopener');
   });
   document.getElementById('convertBtn')?.addEventListener('click', async function () {
-    if (!confirm('Create a completed sale from this quotation? Stock will be deducted now.')) return;
+    const method = document.getElementById('convertMethod').value;
+    if (!confirm('Create a completed ' + method.toUpperCase() + ' sale from this quotation? Stock will be deducted now.')) return;
     this.disabled = true;
-    const response = await fetch('{{ url_for("quotations.index") }}{{ h.id }}/convert', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({payment_method: 'cash'})});
+    const response = await fetch('{{ url_for("quotations.index") }}{{ h.id }}/convert', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({payment_method: method})});
     const result = await response.json().catch(() => ({}));
     if (response.ok && result.success) { location.reload(); } else { this.disabled = false; alert(result.error || 'Could not convert this quotation.'); }
   });
@@ -104,4 +120,5 @@
     });
   });
 </script>
+{{ customer_link_script() }}
 {% endblock %}

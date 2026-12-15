@@ -220,6 +220,7 @@ async function searchCustomers(term) {
   });
 }
 // After a duplicate phone number, offer the customer who already has it instead of creating a second one.
+let confirmSimilarCustomer = false;
 function offerExisting(c) {
   const button = document.createElement('button');
   button.type = 'button'; button.className = 'btn btn-sm btn-outline-primary ms-2';
@@ -357,7 +358,7 @@ qs('saveBtn').onclick = async () => {
     if (!name) { bail('Enter the new customer\'s name.'); return; }
     if (!phone) { bail('Enter the new customer\'s phone number.'); return; }
     if (!reg) { bail('Enter the vehicle registration for the new customer.'); return; }
-    payload.new_customer = {name: name, phone: phone};
+    payload.new_customer = {name: name, phone: phone, confirm_similar: confirmSimilarCustomer};
     payload.new_vehicle = {registration: reg, make: qs('newMake').value, model: qs('newModel').value};
   }
   const url = editing ? '{{ url_for("job_cards.index") }}' + existing.header.id + '/save' : '{{ url_for("job_cards.save_new") }}';
@@ -366,6 +367,15 @@ qs('saveBtn').onclick = async () => {
   if (!response.ok || !result.success) {
     bail(result.error || 'Could not save the job card.');
     if (result.existing_customer) offerExisting(result.existing_customer);
+    (result.similar_customers || []).forEach(offerExisting);
+    if (result.similar_customers && result.similar_customers.length) {
+      // Same name or email is only a suggestion: the user may confirm this is a different person.
+      const different = document.createElement('button');
+      different.type = 'button'; different.className = 'btn btn-sm btn-outline-secondary ms-2';
+      different.textContent = 'This is a different person — create new';
+      different.onclick = () => { confirmSimilarCustomer = true; clearError(); qs('saveBtn').click(); };
+      qs('formError').appendChild(different);
+    }
     return;
   }
   window.location.href = result.url;

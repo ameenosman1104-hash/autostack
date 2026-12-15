@@ -13,7 +13,7 @@ from ..services import job_conversion as jconv
 from ..services import quotation_output as qo
 from ..services import quotations as engine
 from ..services import technicians as tech
-from ..services.customer_rules import CustomerError, refuse_duplicate_phone
+from ..services.customer_rules import CustomerError
 from ..tenant_db import get_conn, get_setting
 
 job_cards_bp = Blueprint("job_cards", __name__)
@@ -49,6 +49,8 @@ def _job_error(exc):
     body = {"success": False, "error": str(exc)}
     if getattr(exc, "existing", None):
         body["existing_customer"] = exc.existing
+    if getattr(exc, "similar", None):
+        body["similar_customers"] = exc.similar
     return jsonify(body), 400
 
 
@@ -150,18 +152,13 @@ def api_customers():
 @job_cards_bp.route("/api/customers", methods=["POST"])
 @login_required
 def api_create_customer():
+    from ..services.customer_rules import error_payload
     data = request.get_json(silent=True) or {}
-    phone = str(data.get("phone") or "").strip()
-    if phone:
-        conn = get_conn(current_user.tenant_id)
-        try:
-            refuse_duplicate_phone(conn, phone)
-        except CustomerError as exc:
-            return jsonify({"success": False, "error": str(exc), "existing_customer": exc.existing}), 409
-        finally:
-            conn.close()
-    return jsonify(engine.create_customer(current_user.tenant_id, data.get("name"), phone,
-                                          data.get("email", ""))), 201
+    try:
+        return jsonify(engine.create_customer(current_user.tenant_id, data.get("name"), data.get("phone", ""),
+                                              data.get("email", ""), bool(data.get("confirm_similar")))), 201
+    except CustomerError as exc:
+        return jsonify(error_payload(exc)), (409 if exc.existing or getattr(exc, "similar", None) else 400)
 
 
 @job_cards_bp.route("/api/vehicles")

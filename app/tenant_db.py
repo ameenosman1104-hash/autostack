@@ -330,7 +330,7 @@ def add_debtor(tid, name=None, phone=None, email=None, amount_owed=None,
               notify_method, reminder_days, notes, products_owed]
 
     # Add any extra kwargs that correspond to database columns
-    extra_cols = {"external_key", "external_source", "reminder_mode",
+    extra_cols = {"customer_id", "external_key", "external_source", "reminder_mode",
                   "reminder_interval_days", "next_reminder_date", "last_payment_date",
                   "total_paid_to_date", "is_paid", "status", "reminders_paused_until",
                   "last_reminded", "sync_status", "due_date", "sync_snapshot", "sync_pending"}
@@ -1253,14 +1253,13 @@ def search_customers(tid, query):
     Returns:
         List of matching customer dictionaries
     """
+    from .services.customer_rules import search, sync_legacy_vehicles
+    sync_legacy_vehicles(tid)
     conn = get_conn(tid)
-    q = f"%{query}%"
-    rows = conn.execute(
-        "SELECT * FROM customers WHERE name LIKE ? OR phone LIKE ? OR vehicle_registration LIKE ? ORDER BY name",
-        (q, q, q)
-    ).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+    try:
+        return search(conn, query, limit=500)
+    finally:
+        conn.close()
 
 
 def update_customer(tid, customer_id, **kwargs):
@@ -1831,18 +1830,26 @@ def complete_sale(tid, idempotency_key, items,
 
         # ── 15. Handle credit sale (create debtor) ──
         if payment_method == 'credit':
+            # The debtor carries the customer's contact details. Reminders still only go out when the shop has
+            # switched reminders on in Settings; the method follows the contact details the customer has.
+            phone = (customer.get('phone') or '') if customer else ''
+            email = (customer.get('email') or '') if customer else ''
+            sms_ready = conn.execute("SELECT 1 FROM settings WHERE key='twilio_account_sid' AND COALESCE(value,'')<>''").fetchone()
+            notify = 'email' if email else ('sms' if phone and sms_ready else 'email')
             new_debtor_id = conn.execute(
                 """INSERT INTO debtors
-                   (name, customer_id, amount_owed, date_of_purchase,
+                   (name, customer_id, phone, email, amount_owed, date_of_purchase,
                     status, is_paid, notify_method, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
                 (customer['name'] if customer else 'Unknown',
                  customer_id,
+                 phone,
+                 email,
                  float(total_decimal),
                  sale_date,
                  'DUE',
                  0,
-                 'email')
+                 notify)
             ).lastrowid
 
             # Link debtor to invoice

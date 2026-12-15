@@ -4,6 +4,10 @@
   <div class="page-title mb-0"><i class="bi bi-cash-coin me-2"></i>Debtors & Collections</div>
   <div class="d-flex gap-2 align-items-center">
     <span class="text-muted small" id="connectedDebtorSourceLabel"></span>
+    {% if unlinked_count %}
+    <a href="{{ url_for('debtors.customer_links') }}" class="btn btn-outline-warning" id="linkCustomersBtn">
+      <i class="bi bi-link-45deg me-1"></i>Link to customers ({{ unlinked_count }})</a>
+    {% endif %}
     <button class="btn btn-outline-secondary" title="Reminder Settings" onclick="showReminderSettings('{{ default_reminder_days }}')">
       <i class="bi bi-clock me-1"></i>Reminder Settings
     </button>

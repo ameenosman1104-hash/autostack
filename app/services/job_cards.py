@@ -8,7 +8,7 @@ import re
 from datetime import date
 
 from ..tenant_db import get_conn
-from .customer_rules import CustomerError, refuse_duplicate_phone, validate_new_customer
+from .customer_rules import CustomerError, create_customer
 from .quotations import MAX_QUANTITY, money, pricing_policy
 
 STATUSES = ("open", "in_progress", "ready", "completed", "cancelled")
@@ -293,20 +293,21 @@ def _resolve_customer_and_vehicle(conn, data):
 
     if data.get("vehicle_id") not in (None, "") or not data.get("new_vehicle"):
         raise JobCardError("Choose an existing vehicle or add a new one for the new customer, not both")
-    try:
-        name, phone = validate_new_customer(new_customer.get("name"), new_customer.get("phone"))
-        refuse_duplicate_phone(conn, phone)
-    except CustomerError as exc:
-        error = JobCardError(str(exc))
-        error.existing = exc.existing
-        raise error
     new_vehicle = data["new_vehicle"]
     reg = normalise_registration(new_vehicle.get("registration", ""))
     make, model = _text(new_vehicle.get("make"), "make"), _text(new_vehicle.get("model"), "model")
+    try:
+        created = create_customer(conn=conn, name=new_customer.get("name"), phone=new_customer.get("phone"),
+                                  email=new_customer.get("email", ""), require_phone=True,
+                                  confirm_similar=bool(new_customer.get("confirm_similar")))
+    except CustomerError as exc:
+        error = JobCardError(str(exc))
+        error.existing = exc.existing
+        error.similar = getattr(exc, "similar", None)
+        raise error
     if conn.execute("SELECT 1 FROM vehicles WHERE registration=?", (reg,)).fetchone():
         raise JobCardError("This registration is already recorded for another customer")
-    cur = conn.execute("INSERT INTO customers (name, phone, email) VALUES (?,?,?)", (name[:200], phone[:50], ""))
-    customer_id = cur.lastrowid
+    customer_id = created["customer"]["id"]
     cur = conn.execute("INSERT INTO vehicles (customer_id, registration, make, model) VALUES (?,?,?,?)",
                        (customer_id, reg, make, model))
     return customer_id, cur.lastrowid

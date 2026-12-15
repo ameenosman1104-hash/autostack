@@ -14,7 +14,7 @@ TRANSITIONS = {
     "expired": set(),
     "converted": set(),
 }
-CONVERSION_PAYMENT_METHODS = ("cash", "card", "eft")
+CONVERSION_PAYMENT_METHODS = ("cash", "card", "eft", "credit")
 EDITABLE_STATUSES = {"draft"}
 MAX_QUANTITY = 100000
 MAX_VALIDITY_DAYS = 365
@@ -344,7 +344,7 @@ def convert_to_sale(tid, quotation_id, actor, payment_method="cash"):
     """
     from ..tenant_db import complete_sale
     if payment_method not in CONVERSION_PAYMENT_METHODS:
-        raise QuotationError("Payment method must be cash, card or EFT")
+        raise QuotationError("Payment method must be cash, card, EFT or credit")
     detail = get_quotation(tid, quotation_id)
     if not detail:
         raise QuotationError("Quotation not found")
@@ -363,6 +363,9 @@ def convert_to_sale(tid, quotation_id, actor, payment_method="cash"):
         raise QuotationError(f"Only accepted quotations can be converted (this one is {header['status']})")
     if header["expiry_date"] < date.today().isoformat():
         raise QuotationError("This quotation has expired. Create a new quotation.")
+    if payment_method == "credit" and not header["customer_id"]:
+        raise QuotationError("Link this quotation to a customer before converting it as a credit sale. "
+                             "Cash, card and EFT sales do not need a customer.")
 
     lines = []
     for item in detail["items"]:
@@ -407,32 +410,21 @@ def invoice_number(tid, invoice_id):
 
 
 def search_customers(tid, term, limit=20):
+    """The shared customer search: name, phone, email or any registered vehicle."""
+    from .customer_rules import search, sync_legacy_vehicles
+    sync_legacy_vehicles(tid)
     conn = get_conn(tid)
     try:
-        like = f"%{term}%"
-        rows = conn.execute("SELECT id, name, phone, email FROM customers WHERE name LIKE ? OR phone LIKE ? ORDER BY name LIMIT ?",
-                            (like, like, int(limit))).fetchall()
-        return [dict(r) for r in rows]
+        return [{key: c[key] for key in ("id", "name", "phone", "email", "vehicles")} for c in search(conn, term, limit)]
     finally:
         conn.close()
 
 
-def create_customer(tid, name, phone="", email=""):
-    name = (name or "").strip()
-    if not name:
-        raise QuotationError("Customer name is required")
-    conn = get_conn(tid)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        cur = conn.execute("INSERT INTO customers (name, phone, email) VALUES (?,?,?)",
-                           (name[:200], (phone or "")[:50], (email or "")[:200]))
-        conn.commit()
-        return {"id": cur.lastrowid, "name": name, "phone": phone or "", "email": email or ""}
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+def create_customer(tid, name, phone="", email="", confirm_similar=False):
+    """Create a customer through the shared rules (raises CustomerError for an existing phone or similar customers)."""
+    from .customer_rules import create_customer as shared_create
+    customer = shared_create(tid, name=name, phone=phone, email=email, confirm_similar=confirm_similar)["customer"]
+    return {"id": customer["id"], "name": customer["name"], "phone": customer["phone"], "email": customer["email"]}
 
 
 def search_products(tid, term, limit=25):

@@ -39,7 +39,7 @@
             {% endif %}
           </dd>
 
-          <dt class="col-sm-4">Vehicle</dt>
+          <dt class="col-sm-4">Registration on record</dt>
           <dd class="col-sm-8">
             {{ customer.vehicle_registration or '—' }}
           </dd>
@@ -69,7 +69,7 @@
           </div>
           {% if debtor %}
           <div class="d-flex gap-2">
-            <a href="{{ url_for('debtors.detail', did=debtor.id) }}" class="btn btn-sm btn-outline-info">
+            <a href="{{ url_for('debtors.detail', did=debtor.id) }}" class="btn btn-sm btn-outline-info" id="viewInDebtors">
               <i class="bi bi-arrow-right me-1"></i>View in Debtors
             </a>
           </div>
@@ -85,10 +85,46 @@
   </div>
 </div>
 
-<!-- Transaction History -->
-<div class="card">
+<!-- Vehicles -->
+<div class="card mb-4" id="customer-vehicles">
+  <div class="card-header"><i class="bi bi-car-front me-2"></i>Registered Vehicles</div>
+  <div class="card-body">
+    {% if workshop and workshop.vehicles %}
+    <ul class="list-unstyled mb-3">
+      {% for v in workshop.vehicles %}
+      <li class="mb-1" data-registration="{{ v.registration }}">
+        <a class="fw-semibold text-decoration-none" href="{{ url_for('workshop_history.history', vid=v.id) }}">{{ v.registration }}</a>
+        <span class="small text-muted">{{ [v.make, v.model, v.year]|select|join(' ') or 'Details not recorded' }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-muted small">No vehicles recorded for this customer yet. Add one below or open a job card.</p>
+    {% endif %}
+    {% for c in vehicle_conflicts %}
+    <div class="alert alert-warning py-2 small vehicle-conflict">
+      <i class="bi bi-exclamation-triangle me-1"></i>Registration <strong>{{ c.registration }}</strong> on this customer's record
+      {% if c.kind == 'registered' %}is registered to{% else %}is also on the record of{% endif %}
+      <a href="{{ url_for('customers.detail', cid=c.owner_id) }}">{{ c.owner_name or 'another customer' }}</a>.
+      It was not moved; check which customer owns the vehicle.
+    </div>
+    {% endfor %}
+    <form method="post" action="{{ url_for('customers.add_vehicle', cid=customer.id) }}" class="row g-2 align-items-end" id="addVehicleForm">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="col-6 col-md-3"><label class="form-label small mb-0">Registration *</label>
+        <input name="registration" class="form-control form-control-sm" required maxlength="20" placeholder="CA 123 456"></div>
+      <div class="col-6 col-md-3"><label class="form-label small mb-0">Make</label><input name="make" class="form-control form-control-sm" maxlength="60"></div>
+      <div class="col-6 col-md-3"><label class="form-label small mb-0">Model</label><input name="model" class="form-control form-control-sm" maxlength="60"></div>
+      <div class="col-6 col-md-1"><label class="form-label small mb-0">Year</label><input name="year" class="form-control form-control-sm" inputmode="numeric" maxlength="4"></div>
+      <div class="col-12 col-md-2"><button type="submit" class="btn btn-sm btn-outline-primary w-100"><i class="bi bi-plus-lg me-1"></i>Add vehicle</button></div>
+    </form>
+  </div>
+</div>
+
+<!-- Sales and invoices -->
+<div class="card mb-4" id="customer-sales">
   <div class="card-header">
-    <i class="bi bi-receipt me-2"></i>Transaction History
+    <i class="bi bi-receipt me-2"></i>Sales &amp; Invoices
   </div>
   <div class="card-body">
     {% if invoices %}
@@ -98,22 +134,25 @@
           <tr>
             <th>Invoice</th>
             <th>Date</th>
+            <th>Payment</th>
             <th class="text-end">Amount</th>
             <th class="text-center">Status</th>
           </tr>
         </thead>
         <tbody>
           {% for inv in invoices %}
-          <tr>
+          {% set st = (inv.status or 'completed')|lower %}
+          <tr data-invoice="{{ inv.invoice_number }}">
             <td class="fw-semibold">
-              {% if inv.status == 'completed' %}
+              {% if st == 'completed' %}
               <a href="{{ url_for('pos.invoice_print', invoice_id=inv.id) }}" target="_blank" rel="noopener" class="text-decoration-none">{{ inv.invoice_number }}</a>
               {% else %}{{ inv.invoice_number }}{% endif %}
             </td>
             <td class="small text-muted">{{ inv.sale_date[:10] if inv.sale_date else '—' }}</td>
-            <td class="text-end">R {{ "%.2f"|format(inv.total) }}</td>
+            <td class="small">{{ (inv.payment_method or '—')|capitalize }}</td>
+            <td class="text-end">R {{ "%.2f"|format(inv.total or 0) }}</td>
             <td class="text-center">
-              <span class="badge bg-success">{{ inv.status or 'Completed' }}</span>
+              <span class="badge invoice-status {% if st == 'completed' %}bg-success{% elif st in ('voided', 'void', 'cancelled', 'refunded') %}bg-danger{% else %}bg-secondary{% endif %}">{{ st|replace('_', ' ')|capitalize }}</span>
             </td>
           </tr>
           {% endfor %}
@@ -121,16 +160,116 @@
       </table>
     </div>
     {% else %}
-    <div class="text-center py-4 text-muted">
-      <i class="bi bi-inbox" style="font-size:2rem; opacity:0.3;"></i>
-      <p class="mt-2">No transactions yet.</p>
-    </div>
+    <div class="text-center py-3 text-muted">No sales yet.</div>
     {% endif %}
   </div>
 </div>
 
-<!-- Workshop History -->
-{% include 'workshop_history_section.html' %}
+<!-- Quotations -->
+<div class="card mb-4" id="customer-quotations">
+  <div class="card-header"><i class="bi bi-file-earmark-text me-2"></i>Quotations</div>
+  <div class="card-body">
+    {% if quotations %}
+    <div class="table-responsive">
+      <table class="table table-sm table-hover mb-0">
+        <thead><tr><th>Quotation</th><th>Date</th><th>Valid until</th><th class="text-end">Total</th><th class="text-center">Status</th></tr></thead>
+        <tbody>
+          {% for qt in quotations %}
+          <tr data-quotation="{{ qt.quotation_number }}">
+            <td class="fw-semibold"><a href="{{ url_for('quotations.view', qid=qt.id) }}" class="text-decoration-none">{{ qt.quotation_number }}</a></td>
+            <td class="small text-muted">{{ qt.quote_date }}</td>
+            <td class="small text-muted">{{ qt.expiry_date }}</td>
+            <td class="text-end">R {{ "%.2f"|format(qt.total or 0) }}</td>
+            <td class="text-center"><span class="badge {% if qt.status in ('accepted', 'converted') %}bg-success{% elif qt.status in ('rejected', 'expired') %}bg-danger{% else %}bg-secondary{% endif %}">{{ qt.status|capitalize }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="text-center py-3 text-muted">No quotations linked to this customer.</div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Job cards -->
+<div class="card mb-4" id="workshop-history">
+  <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <span><i class="bi bi-wrench me-2"></i>Workshop History · Job Cards</span>
+    {% if workshop %}
+    <span class="btn-group btn-group-sm" role="group" aria-label="Sort order">
+      <a class="btn btn-outline-secondary {% if workshop.order == 'newest' %}active{% endif %}"
+         href="{{ url_for('customers.detail', cid=customer.id, order='newest') }}#workshop-history">Newest first</a>
+      <a class="btn btn-outline-secondary {% if workshop.order == 'oldest' %}active{% endif %}"
+         href="{{ url_for('customers.detail', cid=customer.id, order='oldest') }}#workshop-history">Oldest first</a>
+    </span>
+    {% endif %}
+  </div>
+  <div class="card-body">
+    {% if workshop %}
+      {% with jobs=workshop.jobs, show_vehicle=true %}
+        {% include 'workshop_jobs.html' %}
+      {% endwith %}
+    {% else %}
+      <p class="text-muted mb-0">Workshop history is not available for this customer.</p>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Debts -->
+<div class="card mb-4" id="customer-debts">
+  <div class="card-header"><i class="bi bi-cash-coin me-2"></i>Debts (outstanding and settled)</div>
+  <div class="card-body">
+    {% if debts %}
+    <div class="table-responsive">
+      <table class="table table-sm table-hover mb-0">
+        <thead><tr><th>Debt</th><th>Date</th><th class="text-end">Owed</th><th class="text-end">Paid</th><th class="text-end">Outstanding</th><th class="text-center">Status</th></tr></thead>
+        <tbody>
+          {% for d in debts %}
+          <tr data-debt="{{ d.id }}">
+            <td><a href="{{ url_for('debtors.detail', did=d.id) }}" class="text-decoration-none">{{ d.products_owed or d.notes or d.name }}</a></td>
+            <td class="small text-muted">{{ d.date_of_purchase or '—' }}</td>
+            <td class="text-end">R {{ "%.2f"|format(d.amount_owed or 0) }}</td>
+            <td class="text-end">R {{ "%.2f"|format(d.total_paid_to_date or 0) }}</td>
+            <td class="text-end">R {{ "%.2f"|format(d.outstanding) }}</td>
+            <td class="text-center">{% if d.is_paid or d.outstanding <= 0 %}<span class="badge bg-success">Settled</span>{% else %}<span class="badge bg-danger">Outstanding</span>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="text-center py-3 text-muted">No debts linked to this customer.</div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Payments -->
+<div class="card mb-4" id="customer-payments">
+  <div class="card-header"><i class="bi bi-wallet2 me-2"></i>Payment History</div>
+  <div class="card-body">
+    {% if payments %}
+    <div class="table-responsive">
+      <table class="table table-sm table-hover mb-0">
+        <thead><tr><th>Date</th><th>Debt</th><th>Method</th><th class="text-end">Amount</th><th>Notes</th></tr></thead>
+        <tbody>
+          {% for p in payments %}
+          <tr>
+            <td class="small">{{ (p.payment_date or '')[:10] }}</td>
+            <td class="small"><a href="{{ url_for('debtors.detail', did=p.debtor_id) }}" class="text-decoration-none">{{ p.debtor_name }}</a></td>
+            <td class="small">{{ (p.payment_method or '—')|capitalize }}</td>
+            <td class="text-end">R {{ "%.2f"|format(p.amount_paid or 0) }}</td>
+            <td class="small text-muted">{{ p.notes or '' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="text-center py-3 text-muted">No payments recorded against this customer's debts.</div>
+    {% endif %}
+  </div>
+</div>
 
 <!-- Helpful Links -->
 <div class="mt-4">

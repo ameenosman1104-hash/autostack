@@ -1,0 +1,74 @@
+{#- Link a record (debtor or quotation) to a customer: suggestions, a search, or an explicit new customer.
+    Nothing is linked until the user clicks. A customer with the same phone number must be used instead of a new one. -#}
+{% macro customer_link(linked, suggestions, link_url, create_url, next_url, can_create=True, compact=False) %}
+<div class="customer-link{% if compact %} customer-link-compact{% endif %}">
+  {% if linked %}
+    <div><i class="bi bi-person-check me-1 text-success"></i>Linked to
+      <a href="{{ url_for('customers.detail', cid=linked.id) }}" class="fw-semibold">{{ linked.name }}</a>
+      {% if linked.phone %}<span class="small text-muted"> · {{ linked.phone }}</span>{% endif %}</div>
+  {% else %}
+    {% set phone_match = suggestions|selectattr('reason', 'equalto', 'same phone number')|list %}
+    <div class="small mb-2"><i class="bi bi-person-x me-1 text-warning"></i>Not linked to a customer.</div>
+    {% for c in suggestions %}
+    <form method="post" action="{{ link_url }}" class="d-flex align-items-center gap-2 mb-1 flex-wrap">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="customer_id" value="{{ c.id }}">
+      <input type="hidden" name="next" value="{{ next_url }}">
+      <button type="submit" class="btn btn-sm {% if c.reason == 'same phone number' %}btn-primary{% else %}btn-outline-primary{% endif %}">
+        Link to {{ c.name }}</button>
+      <span class="small text-muted">{{ c.phone }}{% if c.email %} · {{ c.email }}{% endif %} ({{ c.reason }})</span>
+    </form>
+    {% endfor %}
+    <form method="post" action="{{ link_url }}" class="customer-link-search mt-2 position-relative">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="customer_id" value="">
+      <input type="hidden" name="next" value="{{ next_url }}">
+      <input type="search" class="form-control form-control-sm" placeholder="Find a customer: name, phone or registration" autocomplete="off">
+      <div class="list-group position-absolute w-100 customer-link-results" style="z-index:30"></div>
+    </form>
+    {% if can_create %}
+      {% if phone_match %}
+      <div class="small text-muted mt-2">A customer already has this phone number, so a new customer cannot be created. Link to them above.</div>
+      {% else %}
+      <form method="post" action="{{ create_url }}" class="mt-2">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="next" value="{{ next_url }}">
+        {% if suggestions %}<input type="hidden" name="confirm_similar" value="1">{% endif %}
+        <button type="submit" class="btn btn-sm btn-outline-secondary">
+          <i class="bi bi-person-plus me-1"></i>{% if suggestions %}None of these — create a new customer{% else %}Create a customer from these details{% endif %}</button>
+      </form>
+      {% endif %}
+    {% endif %}
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro customer_link_script() %}
+<script>
+// Customer search for the link panels: picking a result links the record to that customer.
+document.querySelectorAll('.customer-link-search').forEach(function (form) {
+  var input = form.querySelector('input[type="search"]'), box = form.querySelector('.customer-link-results'), timer;
+  input.addEventListener('input', function () {
+    clearTimeout(timer);
+    timer = setTimeout(async function () {
+      box.replaceChildren();
+      var term = input.value.trim();
+      if (term.length < 2) return;
+      var rows = await fetch('{{ url_for("customers.search_api") }}?q=' + encodeURIComponent(term), {credentials: 'same-origin'})
+        .then(function (r) { return r.ok ? r.json() : []; }).catch(function () { return []; });
+      rows.slice(0, 8).forEach(function (c) {
+        var b = document.createElement('button');
+        b.type = 'button'; b.className = 'list-group-item list-group-item-action small';
+        b.textContent = c.name + (c.phone ? ' · ' + c.phone : '') + ((c.vehicles || []).length ? ' · ' + c.vehicles.join(', ') : '');
+        b.addEventListener('click', function () {
+          if (!confirm('Link to ' + c.name + '?')) return;
+          form.querySelector('input[name="customer_id"]').value = c.id; form.submit();
+        });
+        box.append(b);
+      });
+      if (!rows.length) box.append(Object.assign(document.createElement('div'), {className: 'list-group-item small', textContent: 'No customers found'}));
+    }, 250);
+  });
+});
+</script>
+{% endmacro %}

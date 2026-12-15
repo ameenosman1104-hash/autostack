@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_customer_link.html" import customer_link, customer_link_script %}
 {% block content %}
 <div class="d-flex align-items-center justify-content-between mb-4">
   <div class="d-flex align-items-center gap-2">
@@ -47,6 +48,16 @@
     </div>
   </div>
 </div>
+
+<!-- Customer -->
+<div class="card mb-4" id="debtorCustomer">
+  <div class="card-header bg-light"><h6 class="mb-0">Customer</h6></div>
+  <div class="card-body">
+    {{ customer_link(link_state.customer, link_state.suggestions, url_for('debtors.link_customer', did=debtor.id),
+                     url_for('debtors.create_customer', did=debtor.id), url_for('debtors.detail', did=debtor.id)) }}
+  </div>
+</div>
+{{ customer_link_script() }}
 
 <!-- Status & Details -->
 <div class="row g-3 mb-4">

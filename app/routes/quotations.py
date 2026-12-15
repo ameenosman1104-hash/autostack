@@ -91,9 +91,48 @@ def view(qid):
     except output.ShareError as exc:
         wa_error = str(exc)
     invoice_no = engine.invoice_number(current_user.tenant_id, detail["header"]["converted_invoice_id"])
+    from ..services.customer_links import quotation_suggestions
+    from ..tenant_db import get_customer
+    header = detail["header"]
+    linked = get_customer(current_user.tenant_id, header["customer_id"]) if header["customer_id"] else None
+    suggestions = [] if linked or header["status"] == "converted" else quotation_suggestions(current_user.tenant_id, header)
     return render_template("quotation_view.html", q=detail, shop=shop, wa_url=wa_url, wa_error=wa_error, invoice_no=invoice_no,
+                           linked_customer=linked, customer_suggestions=suggestions,
                            can_convert=_can_convert(),
                            statuses=engine.TRANSITIONS.get(detail["header"]["status"], set()))
+
+
+def _back_to(qid):
+    target = request.form.get("next", "")
+    return target if target.startswith("/") and not target.startswith("//") else url_for("quotations.view", qid=qid)
+
+
+@quotations_bp.route("/<int:qid>/link-customer", methods=["POST"])
+@login_required
+def link_customer(qid):
+    """Link a typed-name quotation to an existing customer (needed before a credit sale)."""
+    from ..services.customer_links import LinkError, link_quotation
+    try:
+        customer = link_quotation(current_user.tenant_id, qid, request.form.get("customer_id"))
+        flash(f"Linked to customer '{customer['name']}'.", "success")
+    except LinkError as exc:
+        flash(str(exc), "danger")
+    return redirect(_back_to(qid))
+
+
+@quotations_bp.route("/<int:qid>/create-customer", methods=["POST"])
+@login_required
+def create_customer(qid):
+    """Create a customer from the quotation's typed details and link it (refused if the phone number exists)."""
+    from ..services.customer_links import LinkError, create_customer_for_quotation
+    from ..services.customer_rules import CustomerError
+    try:
+        customer = create_customer_for_quotation(current_user.tenant_id, qid,
+                                                 confirm_similar=request.form.get("confirm_similar") == "1")
+        flash(f"Customer '{customer['name']}' created and linked.", "success")
+    except (LinkError, CustomerError) as exc:
+        flash(str(exc), "danger")
+    return redirect(_back_to(qid))
 
 
 @quotations_bp.route("/<int:qid>/print")
@@ -156,9 +195,13 @@ def api_customers():
 @quotations_bp.route("/api/customers", methods=["POST"])
 @login_required
 def api_create_customer():
+    from ..services.customer_rules import CustomerError, error_payload
     data = request.get_json(silent=True) or {}
-    return jsonify(engine.create_customer(current_user.tenant_id, data.get("name"), data.get("phone", ""),
-                                          data.get("email", ""))), 201
+    try:
+        return jsonify(engine.create_customer(current_user.tenant_id, data.get("name"), data.get("phone", ""),
+                                              data.get("email", ""), bool(data.get("confirm_similar")))), 201
+    except CustomerError as exc:
+        return jsonify(error_payload(exc)), (409 if exc.existing or getattr(exc, "similar", None) else 400)
 
 
 @quotations_bp.route("/api/products")

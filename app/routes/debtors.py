@@ -81,7 +81,8 @@ def index(filter="active"):
             d["reminder_indicator"] = "⏱ Default"
             d["reminder_tooltip"] = f"Default: {default_reminder_days} days from purchase"
 
-    return render_template("debtors.html", debtors=rows, filter=filter,
+    unlinked_count = sum(1 for d in all_rows if not d.get("customer_id"))
+    return render_template("debtors.html", debtors=rows, filter=filter, unlinked_count=unlinked_count,
                            shop_today=shop_business_today(tid),
                            total_owed=total_owed, due_count=due_count,
                            overdue_count=overdue_count,
@@ -99,8 +100,17 @@ def index(filter="active"):
 def add():
     if request.method == "POST":
         try:
-            add_debtor(
+            tid = current_user.tenant_id
+            customer_id = request.form.get("customer_id", "").strip()
+            linked = None
+            if customer_id.isdigit():
+                from ..tenant_db import get_customer
+                linked = get_customer(tid, int(customer_id))
+                if not linked:
+                    raise ValueError("The selected customer was not found.")
+            did = add_debtor(
                 current_user.tenant_id,
+                customer_id    = linked["id"] if linked else None,
                 name           = request.form["name"].strip(),
                 phone          = request.form.get("phone", "").strip(),
                 email          = request.form.get("email", "").strip(),
@@ -112,6 +122,15 @@ def add():
                 products_owed  = request.form.get("products_owed", "").strip(),
             )
             flash("Debtor added.", "success")
+            if not linked and request.form.get("create_customer") == "1":
+                from ..services.customer_links import create_customer_for_debtor
+                from ..services.customer_rules import CustomerError
+                try:
+                    customer = create_customer_for_debtor(tid, did)
+                    flash(f"Customer '{customer['name']}' created and linked.", "success")
+                except CustomerError as exc:
+                    flash(f"The debtor was saved but not linked: {exc} Choose the customer below.", "warning")
+                    return redirect(url_for("debtors.detail", did=did))
             return redirect(url_for("debtors.index"))
         except Exception as e:
             flash(str(e), "danger")
@@ -213,12 +232,15 @@ def detail(did):
         flash("Debtor not found.", "danger")
         return redirect(url_for("debtors.index"))
 
+    from ..services.customer_links import debtor_link_state
+    link_state = debtor_link_state(tid, debtor)
     summary = get_debtor_payment_summary(tid, did)
     payments = get_payment_history(tid, did)
     reminders = get_reminder_history(tid, did, limit=20)
     nxt, status = next_reminder(debtor, tid)
 
     return render_template("debtors_detail.html",
+                          link_state=link_state,
                           debtor=debtor,
                           summary=summary,
                           payments=payments,
@@ -227,6 +249,48 @@ def detail(did):
                           reminder_status=status,
                           today=date.today().isoformat(),
                           freq_options=FREQ_OPTIONS)
+
+
+def _back(default):
+    target = request.form.get("next", "")
+    return target if target.startswith("/") and not target.startswith("//") else default
+
+
+@debtors_bp.route("/<int:did>/link-customer", methods=["POST"])
+@login_required
+def link_customer(did):
+    """Link this debtor to an existing customer chosen by the user."""
+    from ..services.customer_links import LinkError, link_debtor
+    try:
+        customer = link_debtor(current_user.tenant_id, did, request.form.get("customer_id"))
+        flash(f"Linked to customer '{customer['name']}'.", "success")
+    except LinkError as exc:
+        flash(str(exc), "danger")
+    return redirect(_back(url_for("debtors.detail", did=did)))
+
+
+@debtors_bp.route("/<int:did>/create-customer", methods=["POST"])
+@login_required
+def create_customer(did):
+    """Create a customer from this debtor's details and link them (refused if the phone number already exists)."""
+    from ..services.customer_links import LinkError, create_customer_for_debtor
+    from ..services.customer_rules import CustomerError
+    try:
+        customer = create_customer_for_debtor(current_user.tenant_id, did,
+                                              confirm_similar=request.form.get("confirm_similar") == "1")
+        flash(f"Customer '{customer['name']}' created and linked.", "success")
+    except (LinkError, CustomerError) as exc:
+        flash(str(exc), "danger")
+    return redirect(_back(url_for("debtors.detail", did=did)))
+
+
+@debtors_bp.route("/customer-links")
+@login_required
+def customer_links():
+    """Debtors not yet linked to a customer, with matching customers to choose from. Nothing links automatically."""
+    from ..services.customer_links import unlinked_debtors
+    rows, total = unlinked_debtors(current_user.tenant_id)
+    return render_template("debtor_customer_links.html", rows=rows, total=total)
 
 
 @debtors_bp.route("/<int:did>/statement")
