@@ -272,6 +272,10 @@ def detect_and_apply_changes(tid, source_type, config, mapping, unique_key_field
                     # A cancelled debt is closed history: the source never updates, reopens or re-creates it.
                     stats["skipped_cancelled"] = stats.get("skipped_cancelled", 0) + 1
                     continue
+                if debtor.get("status") == "WRITTEN_OFF":
+                    # A fully waived debt stays closed: the source never updates or reopens it.
+                    stats["skipped_waived"] = stats.get("skipped_waived", 0) + 1
+                    continue
 
                 # Don't overwrite custom reminders
                 if debtor.get("reminder_mode") == "custom_interval":

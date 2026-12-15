@@ -35,9 +35,18 @@ def invoice_document(tid, invoice_id):
 
     paid = invoice["payment_status"] == "paid"
     balance = None
+    waived = 0.0
+    label = "PAID" if paid else "NOT PAID - ON ACCOUNT"
     if not paid and debtor is not None:
         balance = outstanding_balance(debtor)
-        paid = balance <= 0
+        waived = round(float(debtor.get("total_waived") or 0), 2)
+        received = round(float(debtor.get("total_paid_to_date") or 0), 2)
+        paid = balance <= 0 and waived <= 0
+        if paid:
+            label = "PAID"
+        elif balance <= 0:
+            # Closed with part or all of it waived: that part was forgiven, not paid.
+            label = f"SETTLED - {received:,.2f} PAID, {waived:,.2f} WAIVED"
     lines = []
     for position, r in enumerate(rows, start=1):
         lines.append({
@@ -53,7 +62,7 @@ def invoice_document(tid, invoice_id):
         "lines": lines, "subtotal": invoice["subtotal"], "discount": invoice["discount"] or 0,
         "tax": invoice["tax"] or 0, "total": invoice["total"], "notes": invoice["notes"] or "",
         "payment_method": (invoice["payment_method"] or "").upper(), "paid": paid, "balance": balance,
-        "payment_label": "PAID" if paid else "NOT PAID - ON ACCOUNT",
+        "waived": waived, "payment_label": label,
     }
 
 
@@ -68,8 +77,11 @@ def debtor_statement(tid, debtor_id):
         invoices = [dict(r) for r in conn.execute(
             "SELECT id, invoice_number, sale_date, total FROM invoices WHERE debtor_id=? ORDER BY id", (debtor["id"],))]
         payments = [dict(r) for r in conn.execute(
-            """SELECT payment_date, payment_method, amount_paid, notes FROM payment_history
-               WHERE debtor_id=? ORDER BY payment_date, id""", (debtor["id"],))]
+            """SELECT id, payment_date, payment_method, amount_paid, notes, COALESCE(recorded_at_utc, created_at, '')
+                      AS at FROM payment_history WHERE debtor_id=? ORDER BY payment_date, id""", (debtor["id"],))]
+        waivers = [dict(r) for r in conn.execute(
+            "SELECT business_date, waiver_type, amount, reason, waived_at_utc AS at FROM debt_waivers WHERE debtor_id=? "
+            "ORDER BY id", (debtor["id"],))]
         customer = None
         if debtor.get("customer_id"):
             found = conn.execute("SELECT name, phone, email FROM customers WHERE id=?", (debtor["customer_id"],)).fetchone()
@@ -92,12 +104,22 @@ def debtor_statement(tid, debtor_id):
                 "description": label, "charge": charge, "payment": None}]
     balance = charge
     entries[0]["balance"] = balance
-    for p in payments:
-        amount = round(float(p["amount_paid"] or 0), 2)
-        balance = round(balance - amount, 2)
-        method = (p["payment_method"] or "").upper()
-        entries.append({"date": p["payment_date"] or "", "description": "Payment" + (f" ({method})" if method else ""),
-                        "charge": None, "payment": amount, "balance": balance})
+    # Payments and waivers in date order; a waiver is shown in its own column and is never counted as paid.
+    moves = [(p["payment_date"] or "", p["at"] or "", 0, p) for p in payments]
+    moves += [(w["business_date"] or "", w["at"] or "", 1, w) for w in waivers]
+    for when, _at, kind, m in sorted(moves, key=lambda x: (x[0], x[1], x[2])):
+        if kind == 0:
+            amount = round(float(m["amount_paid"] or 0), 2)
+            balance = round(balance - amount, 2)
+            method = (m["payment_method"] or "").upper()
+            entries.append({"date": when, "description": "Payment" + (f" ({method})" if method else ""),
+                            "charge": None, "payment": amount, "waived": None, "balance": balance})
+        else:
+            amount = round(float(m["amount"] or 0), 2)
+            balance = round(balance - amount, 2)
+            kind_label = "voluntary discount" if m["waiver_type"] == "discount" else "bad debt written off"
+            entries.append({"date": when, "description": f"Waived ({kind_label}): {m['reason']}",
+                            "charge": None, "payment": None, "waived": amount, "balance": balance})
     if cancelled is not None:
         # A cancelled debt is closed without payment; the statement says so instead of showing an unexplained zero.
         entries.append({"date": cancelled, "description": "Debt cancelled", "charge": None, "payment": None,
@@ -113,7 +135,8 @@ def debtor_statement(tid, debtor_id):
         "phone": debtor.get("phone") or (customer or {}).get("phone") or "",
         "email": debtor.get("email") or (customer or {}).get("email") or "",
         "entries": entries, "charged": charge,
-        "paid": round(sum(e["payment"] or 0 for e in entries), 2), "outstanding": outstanding,
+        "paid": round(sum(e["payment"] or 0 for e in entries), 2),
+        "waived": round(sum(e.get("waived") or 0 for e in entries), 2), "outstanding": outstanding,
         "due_date": debtor.get("due_date") or "",
     }
 

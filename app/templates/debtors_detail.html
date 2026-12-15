@@ -2,6 +2,8 @@
 {% from "_customer_link.html" import customer_link, customer_link_script %}
 {% block content %}
 {% set is_cancelled = debtor.status == 'CANCELLED' %}
+{% set is_written_off = debtor.status == 'WRITTEN_OFF' %}
+{% set waiver_labels = {'discount': 'Voluntary discount', 'bad_debt': 'Bad debt written off'} %}
 <div class="d-flex align-items-center justify-content-between mb-4">
   <div class="d-flex align-items-center gap-2">
     <a href="{{ url_for('debtors.index') }}" class="btn btn-outline-secondary btn-sm">
@@ -24,30 +26,30 @@
   </div>
 </div>
 
-<!-- Key Metrics -->
-<div class="row g-3 mb-4">
+<!-- Key Metrics: original debt, money actually received, amount waived and what is still owed, kept apart -->
+<div class="row g-3 mb-4" id="debtFigures">
   <div class="col-6 col-md-3">
     <div class="stat-card">
-      <div class="stat-val text-danger">R {{ "%.2f"|format(summary.amount_owed) }}</div>
+      <div class="stat-val text-danger" data-figure="original">R {{ "%.2f"|format(summary.amount_owed) }}</div>
       <div class="stat-lbl">Original Amount</div>
     </div>
   </div>
   <div class="col-6 col-md-3">
     <div class="stat-card">
-      <div class="stat-val text-success">R {{ "%.2f"|format(summary.total_paid) }}</div>
-      <div class="stat-lbl">Total Paid</div>
+      <div class="stat-val text-success" data-figure="paid">R {{ "%.2f"|format(summary.total_paid) }}</div>
+      <div class="stat-lbl">Payments Received ({{ summary.payment_count }})</div>
     </div>
   </div>
   <div class="col-6 col-md-3">
     <div class="stat-card">
-      <div class="stat-val {{ 'text-danger' if summary.remaining > 0 else 'text-success' }}">R {{ "%.2f"|format(summary.remaining) }}</div>
-      <div class="stat-lbl">Remaining Balance</div>
+      <div class="stat-val text-warning" data-figure="waived">R {{ "%.2f"|format(summary.total_waived) }}</div>
+      <div class="stat-lbl">Waived (not received)</div>
     </div>
   </div>
   <div class="col-6 col-md-3">
     <div class="stat-card">
-      <div class="stat-val text-info">{{ summary.payment_count }}</div>
-      <div class="stat-lbl">Payments Made</div>
+      <div class="stat-val {{ 'text-danger' if summary.remaining > 0 else 'text-success' }}" data-figure="outstanding">R {{ "%.2f"|format(summary.remaining) }}</div>
+      <div class="stat-lbl">Outstanding Balance</div>
     </div>
   </div>
 </div>
@@ -88,6 +90,11 @@
             <div class="fw-semibold">
               {% if is_cancelled %}
                 <span class="badge bg-dark">CANCELLED</span>
+              {% elif is_written_off %}
+                <span class="badge bg-warning text-dark" id="statusWaived">WAIVED</span>
+                <div class="small text-muted mt-1">Closed by a waiver{% if summary.total_paid > 0 %} after R {{ "%.2f"|format(summary.total_paid) }} was paid{% endif %}</div>
+              {% elif debtor.status == 'PAID' and summary.total_waived > 0 %}
+                <span class="badge bg-success" id="statusPaidPartWaived">PAID · PART WAIVED</span>
               {% elif debtor.status == 'PAID' %}
                 <span class="badge bg-success">PAID</span>
               {% elif debtor.status == 'PARTIALLY_PAID' %}
@@ -175,7 +182,7 @@
 <div class="card mb-4">
   <div class="card-header bg-light d-flex justify-content-between align-items-center">
     <h6 class="mb-0">Payment History</h6>
-    {% if not is_cancelled %}
+    {% if not is_cancelled and not is_written_off %}
     <button type="button" class="btn btn-primary btn-sm" onclick="showPaymentModal()">
       <i class="bi bi-plus-lg me-1"></i>Record Payment
     </button>
@@ -218,6 +225,34 @@
     {% endif %}
   </div>
 </div>
+
+{% if waivers %}
+<!-- Waiver History: permanent; waived amounts are not payments -->
+<div class="card mb-4" id="waiverHistory">
+  <div class="card-header bg-light"><h6 class="mb-0">Waiver History <small class="text-muted">(forgiven, not money received)</small></h6></div>
+  <div class="card-body p-0">
+    <div class="table-responsive">
+      <table class="table table-sm mb-0">
+        <thead class="table-light">
+          <tr><th>Date</th><th>Amount waived</th><th>Type</th><th>Reason</th><th>By</th><th>Balance before → after</th></tr>
+        </thead>
+        <tbody>
+          {% for w in waivers %}
+          <tr data-waiver="{{ w.id }}">
+            <td class="small">{{ w.business_date }}</td>
+            <td class="fw-semibold text-warning small">R {{ "%.2f"|format(w.amount) }}</td>
+            <td class="small">{{ waiver_labels.get(w.waiver_type, w.waiver_type) }}</td>
+            <td class="small">{{ w.reason }}</td>
+            <td class="small text-muted">{{ w.waived_by }}</td>
+            <td class="small text-muted">R {{ "%.2f"|format(w.balance_before) }} → R {{ "%.2f"|format(w.balance_after) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endif %}
 
 <!-- Reminder History -->
 <div class="card">
@@ -264,6 +299,52 @@
     {% endif %}
   </div>
 </div>
+
+{% if not is_cancelled and not debtor.is_paid and summary.remaining > 0 %}
+<!-- Waive debt / Write off -->
+<div class="card mb-4 border-warning-subtle" id="waiveDebt">
+  <div class="card-header bg-light"><h6 class="mb-0 text-warning-emphasis"><i class="bi bi-hand-thumbs-up me-1"></i>Waive debt / Write off</h6></div>
+  <div class="card-body">
+    <p class="small text-muted">Forgive part or all of the outstanding balance (R {{ "%.2f"|format(summary.remaining) }}).
+      This is not a payment: it is not counted as money received or in the cash-up. The invoice, stock and payments stay
+      as they are, and the waiver is kept permanently with your reason. A waiver cannot be undone.</p>
+    <form method="POST" action="{{ url_for('debtors.waive', did=debtor.id) }}" id="waiveDebtForm"
+          onsubmit="return window.confirm('Waive R ' + Number(document.getElementById('waiveAmount').value || 0).toFixed(2) + ' of this debt? It is not a payment and cannot be undone.')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="request_key" value="{{ waiver_key }}">
+      <div class="row g-2 mb-2">
+        <div class="col-sm-5">
+          <label class="form-label small mb-1" for="waiveAmount">Amount to waive (R) <span class="text-danger">*</span></label>
+          <input type="number" name="amount" id="waiveAmount" class="form-control form-control-sm" step="0.01" min="0.01"
+                 max="{{ '%.2f'|format(summary.remaining) }}" value="{{ '%.2f'|format(summary.remaining) }}" required>
+        </div>
+        <div class="col-sm-7">
+          <label class="form-label small mb-1" for="waiveType">Type <span class="text-danger">*</span></label>
+          <select name="waiver_type" id="waiveType" class="form-select form-select-sm" required>
+            <option value="" selected disabled>Choose…</option>
+            <option value="discount">Voluntary discount (goodwill, price reduced after the sale)</option>
+            <option value="bad_debt">Bad debt (cannot be collected)</option>
+          </select>
+        </div>
+      </div>
+      <div class="mb-2">
+        <label class="form-label small mb-1" for="waiveReason">Reason <span class="text-danger">*</span></label>
+        <textarea name="reason" id="waiveReason" class="form-control form-control-sm" rows="2" minlength="5" maxlength="500" required
+                  placeholder="Why is this amount being forgiven?"></textarea>
+      </div>
+      <div class="mb-2">
+        <label class="form-label small mb-1" for="waivePassword">Your password <span class="text-danger">*</span></label>
+        <input type="password" name="password" id="waivePassword" class="form-control form-control-sm" required autocomplete="current-password">
+      </div>
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="checkbox" name="confirm" value="1" id="waiveConfirm" required>
+        <label class="form-check-label small" for="waiveConfirm">I confirm this amount is forgiven and was not received.</label>
+      </div>
+      <button type="submit" class="btn btn-outline-warning btn-sm">Waive this amount</button>
+    </form>
+  </div>
+</div>
+{% endif %}
 
 {% if not is_cancelled %}
 <!-- Cancel debt -->

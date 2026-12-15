@@ -84,6 +84,7 @@
     <tr class="total"><td>Total</td><td class="num">{{ shop.currency }} {{ "%.2f"|format(r.total) }}</td></tr>
   </table>
   <div class="status">{{ r.payment_label }}{% if r.payment_method %} ({{ r.payment_method }}){% endif %}</div>
+  {% if r.waived %}<div class="center">Waived (not paid): {{ shop.currency }} {{ "%.2f"|format(r.waived) }}</div>{% endif %}
   {% if r.balance is not none and r.balance > 0 %}<div class="center">Balance owing: {{ shop.currency }} {{ "%.2f"|format(r.balance) }}</div>{% endif %}
   <div class="rule"></div>
   <div class="center muted">Thank you for your business</div>

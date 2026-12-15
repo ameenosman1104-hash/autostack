@@ -223,7 +223,7 @@
     {% if debts %}
     <div class="table-responsive">
       <table class="table table-sm table-hover mb-0">
-        <thead><tr><th>Debt</th><th>Date</th><th class="text-end">Owed</th><th class="text-end">Paid</th><th class="text-end">Outstanding</th><th class="text-center">Status</th></tr></thead>
+        <thead><tr><th>Debt</th><th>Date</th><th class="text-end">Owed</th><th class="text-end">Paid</th><th class="text-end">Waived</th><th class="text-end">Outstanding</th><th class="text-center">Status</th></tr></thead>
         <tbody>
           {% for d in debts %}
           <tr data-debt="{{ d.id }}">
@@ -231,8 +231,9 @@
             <td class="small text-muted">{{ d.date_of_purchase or '—' }}</td>
             <td class="text-end">R {{ "%.2f"|format(d.amount_owed or 0) }}</td>
             <td class="text-end">R {{ "%.2f"|format(d.total_paid_to_date or 0) }}</td>
+            <td class="text-end" data-figure="waived">{% if d.total_waived %}R {{ "%.2f"|format(d.total_waived) }}{% else %}—{% endif %}</td>
             <td class="text-end">R {{ "%.2f"|format(d.outstanding) }}</td>
-            <td class="text-center">{% if d.status == 'CANCELLED' %}<span class="badge bg-dark">Cancelled</span>{% elif d.is_paid or d.outstanding <= 0 %}<span class="badge bg-success">Settled</span>{% else %}<span class="badge bg-danger">Outstanding</span>{% endif %}</td>
+            <td class="text-center">{% if d.status == 'CANCELLED' %}<span class="badge bg-dark">Cancelled</span>{% elif d.status == 'WRITTEN_OFF' %}<span class="badge bg-warning text-dark">Waived</span>{% elif d.is_paid and d.total_waived %}<span class="badge bg-success">Settled · part waived</span>{% elif d.is_paid or d.outstanding <= 0 %}<span class="badge bg-success">Settled</span>{% else %}<span class="badge bg-danger">Outstanding</span>{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>

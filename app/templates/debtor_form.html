@@ -36,7 +36,9 @@
       <div class="row g-3 mb-3">
         <div class="col">
           <label class="form-label fw-semibold">Amount Owed (R) *</label>
-          <input type="number" step="0.01" name="amount_owed" class="form-control" value="{{ debtor.amount_owed if debtor else '' }}" required>
+          <input type="number" step="0.01" name="amount_owed" class="form-control" value="{{ debtor.amount_owed if debtor else '' }}" required
+                 {% if debtor and debtor.total_waived %}readonly title="Part of this debt was waived, so its original amount is fixed."{% endif %}>
+          {% if debtor and debtor.total_waived %}<div class="form-text">Part of this debt was waived, so its original amount is fixed.</div>{% endif %}
         </div>
         <div class="col">
           <label class="form-label fw-semibold">Date of Purchase *</label>

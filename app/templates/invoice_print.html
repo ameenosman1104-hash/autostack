@@ -92,6 +92,7 @@
     {% if r.tax %}<div><span>Tax</span><span>{{ sym }}{{ "{:,.2f}".format(r.tax) }}</span></div>{% endif %}
     <div class="grand"><span>Total</span><span>{{ sym }}{{ "{:,.2f}".format(r.total) }}</span></div>
     <div class="status"><span>{{ r.payment_label }}</span></div>
+    {% if r.waived %}<div><span>Waived (not paid)</span><span>{{ sym }}{{ "{:,.2f}".format(r.waived) }}</span></div>{% endif %}
     {% if r.balance is not none and r.balance > 0 %}<div><span>Balance owing</span><span>{{ sym }}{{ "{:,.2f}".format(r.balance) }}</span></div>{% endif %}
   </div>
 

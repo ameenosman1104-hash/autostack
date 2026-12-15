@@ -70,7 +70,7 @@
 
   <table>
     <thead>
-      <tr><th style="width:24mm">Date</th><th>Description</th><th class="num" style="width:28mm">Charges</th><th class="num" style="width:28mm">Payments</th><th class="num" style="width:30mm">Balance</th></tr>
+      <tr><th style="width:24mm">Date</th><th>Description</th><th class="num" style="width:28mm">Charges</th><th class="num" style="width:28mm">Payments</th>{% if s.waived %}<th class="num" style="width:26mm">Waived</th>{% endif %}<th class="num" style="width:30mm">Balance</th></tr>
     </thead>
     <tbody>
       {% for e in s.entries %}
@@ -79,6 +79,7 @@
         <td>{{ e.description }}</td>
         <td class="num">{% if e.charge is not none %}{{ sym }}{{ "{:,.2f}".format(e.charge) }}{% endif %}</td>
         <td class="num">{% if e.payment is not none %}{{ sym }}{{ "{:,.2f}".format(e.payment) }}{% endif %}</td>
+        {% if s.waived %}<td class="num">{% if e.waived %}{{ sym }}{{ "{:,.2f}".format(e.waived) }}{% endif %}</td>{% endif %}
         <td class="num">{{ sym }}{{ "{:,.2f}".format(e.balance) }}</td>
       </tr>
       {% endfor %}
@@ -88,6 +89,7 @@
   <div class="totals">
     <div><span>Total charged</span><span>{{ sym }}{{ "{:,.2f}".format(s.charged) }}</span></div>
     <div><span>Total paid</span><span>-{{ sym }}{{ "{:,.2f}".format(s.paid) }}</span></div>
+    {% if s.waived %}<div><span>Total waived (not paid)</span><span>-{{ sym }}{{ "{:,.2f}".format(s.waived) }}</span></div>{% endif %}
     <div class="grand"><span>Amount due</span><span>{{ sym }}{{ "{:,.2f}".format(s.outstanding) }}</span></div>
   </div>
   <div class="footer-note">Statement for {{ s.name }} as at {{ today }}.</div>

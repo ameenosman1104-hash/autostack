@@ -4,6 +4,7 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash,
 from flask_login import login_required, current_user
 from ..tenant_db import (get_all_debtors, get_debtor, get_debtor_by_name,
                           add_debtor, update_debtor, CANCELLED, DebtorCancelled, DebtorCancellationBlocked,
+                          WRITTEN_OFF, WAIVER_TYPES, DebtWaiverRefused, waive_debt, get_waivers,
                           cancel_debtor, cancellation_blocker, get_cancellation, get_cancelled_debtors,
                           cancelled_debt_match, import_purchase_date,
                           get_conn, shop_business_today,
@@ -32,13 +33,15 @@ DAYS_TO_LABEL = {d: l for l, d in FREQ_OPTIONS}
 @login_required
 def index(filter="active"):
     tid = current_user.tenant_id
-    show_paid = filter in ("paid", "all", "cancelled")
+    show_paid = filter in ("paid", "all", "cancelled", "waived")
     all_rows  = get_all_debtors(tid, show_paid=True)
     cancelled_rows = []
     if filter == "active":
         rows = [d for d in all_rows if not d["is_paid"]]
     elif filter == "paid":
-        rows = [d for d in all_rows if d["is_paid"] and d.get("status") != CANCELLED]
+        rows = [d for d in all_rows if d["is_paid"] and d.get("status") not in (CANCELLED, WRITTEN_OFF)]
+    elif filter == "waived":
+        rows = [d for d in all_rows if d.get("status") == WRITTEN_OFF]
     elif filter == "cancelled":
         rows = []
         cancelled_rows = get_cancelled_debtors(tid)
@@ -91,6 +94,7 @@ def index(filter="active"):
     cancelled_count = sum(1 for d in all_rows if d.get("status") == CANCELLED)
     return render_template("debtors.html", debtors=rows, filter=filter, unlinked_count=unlinked_count,
                            cancelled_rows=cancelled_rows, cancelled_count=cancelled_count,
+                           waived_count=sum(1 for d in all_rows if d.get("status") == WRITTEN_OFF),
                            shop_today=shop_business_today(tid),
                            total_owed=total_owed, due_count=due_count,
                            overdue_count=overdue_count,
@@ -170,8 +174,8 @@ def edit(did):
                 notes          = request.form.get("notes", "").strip(),
                 products_owed  = request.form.get("products_owed", "").strip(),
             )
-        except DebtorCancelled as exc:
-            flash(str(exc), "warning")
+        except (DebtorCancelled, DebtWaiverRefused) as exc:
+            flash(f"Not saved: {exc}", "warning")
             return redirect(url_for("debtors.detail", did=did))
         flash("Debtor updated.", "success")
         return redirect(url_for("debtors.index"))
@@ -244,6 +248,39 @@ def cancel(did):
     return redirect(url_for("debtors.detail", did=did))
 
 
+@debtors_bp.route("/<int:did>/waive", methods=["POST"])
+@login_required
+def waive(did):
+    """Waive part or all of a debt: password, waiver type, reason and explicit confirmation are required."""
+    tid = current_user.tenant_id
+    if not get_debtor(tid, did):
+        flash("Debtor not found.", "danger")
+        return redirect(url_for("debtors.index"))
+    if request.form.get("confirm") != "1":
+        flash("Tick the confirmation box to waive this amount.", "danger")
+        return redirect(url_for("debtors.detail", did=did))
+    problem = _password_confirmed()
+    if problem:
+        flash(f"Nothing waived: {problem}", "danger")
+        return redirect(url_for("debtors.detail", did=did))
+    try:
+        result = waive_debt(tid, did, request.form.get("amount", ""), request.form.get("waiver_type", ""),
+                            request.form.get("reason", ""), current_user.username, request.form.get("request_key", ""))
+    except DebtWaiverRefused as exc:
+        flash(f"Nothing waived: {exc}", "danger")
+        return redirect(url_for("debtors.detail", did=did))
+    w = result["waiver"]
+    if result["duplicate"]:
+        flash("This waiver was already recorded. Nothing more was waived.", "info")
+    elif w["balance_after"] <= 0:
+        flash(f"R {w['amount']:.2f} waived ({WAIVER_TYPES[w['waiver_type']].lower()}). The debt is closed as waived; "
+              "it is not counted as a payment.", "success")
+    else:
+        flash(f"R {w['amount']:.2f} waived ({WAIVER_TYPES[w['waiver_type']].lower()}). "
+              f"R {w['balance_after']:.2f} is still owed.", "success")
+    return redirect(url_for("debtors.detail", did=did), code=303)
+
+
 @debtors_bp.route("/<int:did>/record-payment", methods=["POST"])
 @login_required
 def record_payment(did):
@@ -307,9 +344,11 @@ def detail(did):
     payments = get_payment_history(tid, did)
     reminders = get_reminder_history(tid, did, limit=20)
     nxt, status = next_reminder(debtor, tid)
+    import uuid
 
     return render_template("debtors_detail.html",
                           link_state=link_state, cancellation=cancellation, cancel_blocker=cancel_blocker,
+                          waivers=get_waivers(tid, did), waiver_key=uuid.uuid4().hex,
                           debtor=debtor,
                           summary=summary,
                           payments=payments,
@@ -520,10 +559,25 @@ def _save_dbt_connection(tid, name, cfg):
     save_setting(tid, "saved_dbt_connections", json.dumps(conns))
 
 
-def _review_line(name, amount, purchase_date, cancelled):
-    """One row held back for a person to check, because it looks like a cancelled debt."""
+def _review_line(name, amount, purchase_date, closed):
+    """One row held back for a person to check, because it looks like a cancelled or written-off debt."""
+    kind = "written-off" if closed.get("status") == WRITTEN_OFF else "cancelled"
     return (f"{name} R {float(amount or 0):.2f} ({purchase_date or 'no date'}) has the same name and amount as a "
-            f"cancelled debt dated {cancelled.get('date_of_purchase') or 'unknown'}")
+            f"{kind} debt dated {closed.get('date_of_purchase') or 'unknown'}")
+
+
+def _waived_amount_differs(debtor, amount):
+    """True when a file would change the original amount of a debt that has a waiver (never allowed)."""
+    try:
+        return (float(debtor.get("total_waived") or 0) > 0 and amount is not None
+                and abs(float(amount) - float(debtor.get("amount_owed") or 0)) >= 0.005)
+    except (TypeError, ValueError):
+        return False
+
+
+def _waived_line(debtor, amount):
+    return (f"{debtor['name']}: the file shows R {float(amount or 0):.2f} but part of this debt was waived, "
+            f"so its original amount R {float(debtor.get('amount_owed') or 0):.2f} was kept")
 
 
 @debtors_bp.route("/import", methods=["GET", "POST"])
@@ -733,7 +787,7 @@ def import_debtors():
                     except: continue
                 return d
 
-            imported = skipped = skipped_cancelled = 0
+            imported = skipped = skipped_cancelled = skipped_waived = 0
             needs_review = []
             for i, row in enumerate(rows):
                 if str(i) in dels:
@@ -759,9 +813,12 @@ def import_debtors():
                     match = cancelled_debt_match(tid, name, kwargs["amount_owed"], kwargs["date_of_purchase"],
                                                  kwargs["phone"])
                     if match and match["kind"] == "same":
-                        # The same debt was cancelled: an import never re-creates it, whatever the duplicate setting.
+                        # The same debt was cancelled or written off: an import never re-creates it.
                         skipped += 1
-                        skipped_cancelled += 1
+                        if match["debtor"]["status"] == WRITTEN_OFF:
+                            skipped_waived += 1
+                        else:
+                            skipped_cancelled += 1
                         continue
                     if match:
                         # Same name and amount as a cancelled debt but a different date or phone: a person decides.
@@ -772,7 +829,11 @@ def import_debtors():
                     if dup_handling == "overwrite":
                         existing = get_debtor_by_name(tid, name)
                         if existing:
-                            update_debtor(tid, existing["id"], **{k: v for k, v in kwargs.items() if k != "name"})
+                            changes = {k: v for k, v in kwargs.items() if k != "name"}
+                            if _waived_amount_differs(existing, changes.get("amount_owed")):
+                                changes.pop("amount_owed")
+                                needs_review.append(_waived_line(existing, kwargs["amount_owed"]))
+                            update_debtor(tid, existing["id"], **changes)
                         else:
                             add_debtor(tid, **kwargs)
                     elif dup_handling == "add":
@@ -796,6 +857,9 @@ def import_debtors():
             if skipped_cancelled:
                 flash(f"{skipped_cancelled} row(s) match cancelled debts and were not re-created. "
                       "Cancelled debts stay under the Cancelled tab.", "info")
+            if skipped_waived:
+                flash(f"{skipped_waived} row(s) match written-off debts and were not re-created. "
+                      "Written-off debts stay under the Written off tab.", "info")
             if needs_review:
                 flash("Not imported, please check: " + "; ".join(needs_review[:20])
                       + (f"; and {len(needs_review) - 20} more" if len(needs_review) > 20 else "")
@@ -944,7 +1008,7 @@ def sync_from_file():
             return row.get(col, default).strip() if col else default
 
         # Process rows
-        updated = added = skipped_cancelled = 0
+        updated = added = skipped_cancelled = skipped_waived = 0
         needs_review = []
         for row in rows:
             name = _v(mapping.get("name", ""), row)
@@ -970,6 +1034,10 @@ def sync_from_file():
                     updates["phone"] = phone
                 if amt > 0:
                     updates["amount_owed"] = amt
+                if _waived_amount_differs(existing, updates.get("amount_owed")):
+                    updates.pop("amount_owed")
+                    needs_review.append({"name": name, "amount": amt, "date": "",
+                                         "reason": _waived_line(existing, amt)})
                 if updates:
                     update_debtor(tid, existing["id"], **updates)
                     updated += 1
@@ -978,7 +1046,11 @@ def sync_from_file():
                 purchase_date = import_purchase_date(_v(mapping.get("date_of_purchase", ""), row))
                 match = cancelled_debt_match(tid, name, amt, purchase_date, phone)
                 if match and match["kind"] == "same":
-                    skipped_cancelled += 1      # the same debt was cancelled: never re-create it
+                    # the same debt was cancelled or written off: never re-create it
+                    if match["debtor"]["status"] == WRITTEN_OFF:
+                        skipped_waived += 1
+                    else:
+                        skipped_cancelled += 1
                     continue
                 if match:
                     needs_review.append({"name": name, "amount": amt, "date": purchase_date or "",
@@ -1010,7 +1082,7 @@ def sync_from_file():
                 current_app.logger.warning(f"Could not update connection metadata: {e}")
 
         return jsonify(ok=True, added=added, updated=updated, skipped_cancelled=skipped_cancelled,
-                       needs_review=needs_review)
+                       skipped_waived=skipped_waived, needs_review=needs_review)
     except Exception as e:
         return jsonify(ok=False, msg=str(e)), 400
 

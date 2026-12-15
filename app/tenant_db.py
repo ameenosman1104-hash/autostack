@@ -271,7 +271,7 @@ def get_stats(tid):
         ).fetchone()[0]
         out   = conn.execute(f"SELECT COUNT(*) FROM products WHERE {f} AND current_stock <= 0").fetchone()[0]
         debtors = conn.execute("SELECT COUNT(*) FROM debtors WHERE is_paid=0").fetchone()[0]
-        owed    = conn.execute("SELECT COALESCE(SUM(MAX(0,amount_owed-COALESCE(total_paid_to_date,0))),0) FROM debtors WHERE is_paid=0").fetchone()[0]
+        owed    = conn.execute("SELECT COALESCE(SUM(MAX(0,amount_owed-COALESCE(total_paid_to_date,0)-COALESCE(total_waived,0))),0) FROM debtors WHERE is_paid=0").fetchone()[0]
         conn.close()
         return {"total": total, "low_stock": low, "out_of_stock": out,
                 "active_debtors": debtors, "total_owed": owed}
@@ -282,11 +282,13 @@ def get_stats(tid):
 # ── Debtors ───────────────────────────────────────────────────────────────────
 
 def outstanding_balance(debtor):
-    """Legacy amount_owed remains the original debt; never rewrite historical amounts."""
+    """Original debt less actual payments less waived amounts. amount_owed stays the original debt."""
     from decimal import Decimal
     if debtor.get("is_paid"):
         return 0.0
-    return float(max(Decimal("0"), Decimal(str(debtor.get("amount_owed") or 0)) - Decimal(str(debtor.get("total_paid_to_date") or 0))))
+    owed = (Decimal(str(debtor.get("amount_owed") or 0)) - Decimal(str(debtor.get("total_paid_to_date") or 0))
+            - Decimal(str(debtor.get("total_waived") or 0)))
+    return float(max(Decimal("0"), owed.quantize(Decimal("0.01"))))
 
 
 def get_all_debtors(tid, show_paid=False):
@@ -362,13 +364,31 @@ class DebtorCancelled(ValueError):
     """A cancelled debt is a closed historical record: it cannot be edited, paid or reopened."""
 
 
+class DebtWaiverRefused(ValueError):
+    """A waiver that cannot be recorded, or a change that would alter a waived debt's figures."""
+
+
+WRITTEN_OFF = "WRITTEN_OFF"
+WAIVER_TYPES = {"discount": "Voluntary discount", "bad_debt": "Bad debt written off"}
+_WAIVED_AMOUNT_LOCKED = "This debt has a waiver recorded, so its original amount cannot be changed."
+
+
 CANCELLED = "CANCELLED"
 _CANCELLED_MESSAGE = "This debt was cancelled. Cancelled debts are kept as history and cannot be changed."
 
 
 def update_debtor(tid, did, **kwargs):
+    if "total_waived" in kwargs:
+        raise DebtWaiverRefused("The waived amount comes only from recorded waivers.")
     conn = get_conn(tid)
     try:
+        if "amount_owed" in kwargs:
+            row = conn.execute("SELECT amount_owed, total_waived FROM debtors WHERE id=?", (did,)).fetchone()
+            if (row and float(row["total_waived"] or 0) > 0
+                    and abs(float(kwargs["amount_owed"] or 0) - float(row["amount_owed"] or 0)) >= 0.005):
+                raise DebtWaiverRefused(_WAIVED_AMOUNT_LOCKED)
+            if row and float(row["total_waived"] or 0) > 0:
+                kwargs["amount_owed"] = row["amount_owed"]      # same amount, kept exactly as stored
         sets = ", ".join(f"{k}=?" for k in kwargs)
         vals = list(kwargs.values()) + [did]
         cur = conn.execute(f"UPDATE debtors SET {sets} WHERE id=? AND COALESCE(status,'')<>'{CANCELLED}'", vals)
@@ -485,6 +505,8 @@ def cancellation_blocker(conn, debtor):
     if (conn.execute("SELECT 1 FROM payment_history WHERE debtor_id=? LIMIT 1", (debtor["id"],)).fetchone()
             or float(debtor.get("total_paid_to_date") or 0) > 0):
         return "This debt has recorded payments, so it cannot be cancelled. Its payment history must be kept."
+    if conn.execute("SELECT 1 FROM debt_waivers WHERE debtor_id=? LIMIT 1", (debtor["id"],)).fetchone():
+        return "Part of this debt was waived, so it cannot be cancelled. Its waiver history must be kept."
     if debtor.get("is_paid"):
         return "This debt is already closed, so it cannot be cancelled."
     return None
@@ -522,7 +544,7 @@ def cancel_debtor(tid, did, reason, cancelled_by):
 
 
 def cancelled_debt_match(tid, name, amount, purchase_date=None, phone=""):
-    """Compare an imported row without a source key with the shop's cancelled debts.
+    """Compare an imported row without a source key with the shop's cancelled and written-off (fully waived) debts.
 
     Returns None when no cancelled debt has this name and amount. Returns {"kind": "same", ...} when one also has the
     same purchase date (and no conflicting phone number): the row is that cancelled debt and must not be re-created.
@@ -535,9 +557,9 @@ def cancelled_debt_match(tid, name, amount, purchase_date=None, phone=""):
     conn = get_conn(tid)
     try:
         candidates = [dict(r) for r in conn.execute(
-            """SELECT id, name, phone, amount_owed, date_of_purchase FROM debtors WHERE status=?
+            """SELECT id, name, phone, amount_owed, date_of_purchase, status FROM debtors WHERE status IN (?, ?)
                AND LOWER(TRIM(name))=LOWER(TRIM(?)) AND ABS(COALESCE(amount_owed,0) - ?) < 0.005 ORDER BY id""",
-            (CANCELLED, str(name or ""), amount))]
+            (CANCELLED, WRITTEN_OFF, str(name or ""), amount))]
     finally:
         conn.close()
     if not candidates:
@@ -565,6 +587,114 @@ def import_purchase_date(text, preferred_format=None):
         except ValueError:
             continue
     return None
+
+
+def _waiver_amount(value):
+    from decimal import Decimal, InvalidOperation
+    try:
+        amount = Decimal(str(value).replace(",", "").strip())
+    except InvalidOperation:
+        raise DebtWaiverRefused("Enter the amount to waive.")
+    if not amount.is_finite() or amount <= 0:
+        raise DebtWaiverRefused("Enter an amount to waive greater than zero.")
+    if amount != amount.quantize(Decimal("0.01")):
+        raise DebtWaiverRefused("The amount to waive may have at most two decimal places.")
+    return amount
+
+
+def waive_debt(tid, did, amount, waiver_type, reason, waived_by, request_key):
+    """Forgive part or all of a debt's remaining balance. Nothing is paid: no payment, cash-up line, invoice or stock
+    record is written or changed. The waiver is a permanent record (amount, type, reason, who, when, balance before
+    and after). Checked and written under the database write lock, so a payment recorded at the same moment and this
+    waiver can never together exceed the balance. A repeated submission of the same form changes nothing.
+
+    Returns {"waiver": {...}, "duplicate": bool}."""
+    from decimal import Decimal
+    amount = _waiver_amount(amount)
+    if waiver_type not in WAIVER_TYPES:
+        raise DebtWaiverRefused("Choose whether this is a voluntary discount or a bad debt.")
+    reason = " ".join(str(reason or "").split())
+    if len(reason) < 5 or len(reason) > 500:
+        raise DebtWaiverRefused("Enter a reason for the waiver (5 to 500 characters).")
+    key = str(request_key or "").strip()[:100]
+    if len(key) < 8:
+        raise DebtWaiverRefused("This form has expired. Reload the page and try again.")
+    conn = get_conn(tid)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        earlier = conn.execute("SELECT * FROM debt_waivers WHERE request_key=?", (key,)).fetchone()
+        if earlier:
+            conn.rollback()
+            earlier = dict(earlier)
+            if (earlier["debtor_id"] == int(did) and earlier["waiver_type"] == waiver_type
+                    and abs(Decimal(str(earlier["amount"])) - amount) < Decimal("0.005")):
+                return {"waiver": earlier, "duplicate": True}
+            raise DebtWaiverRefused("This form was already used for another waiver. Reload the page and try again.")
+        row = conn.execute("SELECT * FROM debtors WHERE id=?", (int(did),)).fetchone()
+        if not row:
+            raise DebtWaiverRefused("Debtor not found.")
+        debtor = dict(row)
+        if debtor.get("status") == CANCELLED:
+            raise DebtWaiverRefused("This debt was cancelled, so nothing can be waived.")
+        if debtor.get("is_paid"):
+            raise DebtWaiverRefused("This debt is already closed, so nothing is left to waive.")
+        balance = Decimal(str(outstanding_balance(debtor)))
+        if amount > balance:
+            raise DebtWaiverRefused(f"The amount to waive (R {amount:,.2f}) is more than the outstanding balance "
+                                    f"(R {balance:,.2f}).")
+        after = balance - amount
+        invoice = conn.execute("SELECT id FROM invoices WHERE debtor_id=? ORDER BY id LIMIT 1", (int(did),)).fetchone()
+        cur = conn.execute(
+            """INSERT INTO debt_waivers (debtor_id, invoice_id, amount, waiver_type, reason, waived_by, business_date,
+                   waived_at_utc, balance_before, balance_after, request_key) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (int(did), invoice["id"] if invoice else None, float(amount), waiver_type, reason,
+             str(waived_by or "")[:100] or "unknown", shop_time.today_business_date(conn), shop_time.utc_timestamp(),
+             float(balance), float(after), key))
+        conn.execute("""UPDATE debtors SET total_waived=(SELECT ROUND(COALESCE(SUM(amount),0),2) FROM debt_waivers
+                        WHERE debtor_id=?) WHERE id=?""", (int(did), int(did)))
+        if after <= 0:
+            conn.execute("UPDATE debtors SET is_paid=1, status=? WHERE id=?", (WRITTEN_OFF, int(did)))
+        waiver = dict(conn.execute("SELECT * FROM debt_waivers WHERE id=?", (cur.lastrowid,)).fetchone())
+        conn.commit()
+        return {"waiver": waiver, "duplicate": False}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_waivers(tid, did):
+    """A debt's waivers, oldest first."""
+    conn = get_conn(tid)
+    try:
+        return [dict(r) for r in conn.execute("SELECT * FROM debt_waivers WHERE debtor_id=? ORDER BY id", (int(did),))]
+    finally:
+        conn.close()
+
+
+def get_waiver_summary(tid, month=None):
+    """Waived amounts by type, all time and for one month (YYYY-MM, default this business month), for reports.
+    Amounts only: no VAT is calculated, because the shop's prices and VAT status are not recorded here."""
+    conn = get_conn(tid)
+    try:
+        month = month or shop_time.today_business_date(conn)[:7]
+        totals = {t: {"all": 0.0, "month": 0.0, "count": 0} for t in WAIVER_TYPES}
+        for r in conn.execute("""SELECT waiver_type, ROUND(COALESCE(SUM(amount),0),2) AS total, COUNT(*) AS n,
+                                    ROUND(COALESCE(SUM(CASE WHEN substr(business_date,1,7)=? THEN amount END),0),2) AS m
+                                 FROM debt_waivers GROUP BY waiver_type""", (month,)):
+            totals[r["waiver_type"]] = {"all": r["total"], "month": r["m"], "count": r["n"]}
+        pos_month = conn.execute("""SELECT ROUND(COALESCE(SUM(total),0),2) FROM invoices WHERE status='completed'
+                                    AND substr(sale_date,1,7)=?""", (month,)).fetchone()[0]
+        # Discounts on debts from POS sales reduce POS sales; discounts on manual debts are shown in the totals only.
+        pos_discount = conn.execute("""SELECT ROUND(COALESCE(SUM(amount),0),2) FROM debt_waivers
+                                       WHERE waiver_type='discount' AND invoice_id IS NOT NULL
+                                       AND substr(business_date,1,7)=?""", (month,)).fetchone()[0]
+    finally:
+        conn.close()
+    return {"month": month, "discount": totals["discount"], "bad_debt": totals["bad_debt"],
+            "pos_sales_month": pos_month, "pos_discount_month": pos_discount,
+            "pos_sales_after_discounts_month": round(pos_month - pos_discount, 2)}
 
 
 def get_cancellation(tid, did):
@@ -800,7 +930,8 @@ def get_debt_aging(tid):
     from datetime import date, timedelta
     conn  = get_conn(tid)
     rows  = conn.execute(
-        "SELECT MAX(0,amount_owed-COALESCE(total_paid_to_date,0)) AS amount_owed, date_of_purchase FROM debtors WHERE is_paid=0"
+        "SELECT MAX(0,amount_owed-COALESCE(total_paid_to_date,0)-COALESCE(total_waived,0)) AS amount_owed, date_of_purchase "
+        "FROM debtors WHERE is_paid=0"
     ).fetchall()
     conn.close()
     today = date.today()
@@ -924,7 +1055,7 @@ def add_payment(tid, debtor_id, amount_paid, payment_date=None, payment_method="
         if amount_paid > outstanding_balance(debtor):
             raise ValueError("Payment exceeds the outstanding balance")
         total_paid = round(float(debtor.get("total_paid_to_date") or 0) + amount_paid, 2)
-        remaining = round(float(debtor["amount_owed"]) - total_paid, 2)
+        remaining = round(float(debtor["amount_owed"]) - total_paid - float(debtor.get("total_waived") or 0), 2)
         conn.execute("""INSERT INTO payment_history (debtor_id,amount_paid,payment_date,payment_method,notes,recorded_by,
                         business_date,recorded_at_utc,idempotency_key) VALUES (?,?,?,?,?,?,?,?,?)""",
                      (debtor_id,amount_paid,payment_date,payment_method,notes,recorded_by,
@@ -963,7 +1094,8 @@ def get_debtor_payment_summary(tid, debtor_id):
     debtor = dict(debtor)
     total_paid = debtor.get("total_paid_to_date", 0)
     amount_owed = debtor.get("amount_owed", 0)
-    remaining = max(0, amount_owed - total_paid)
+    total_waived = float(debtor.get("total_waived") or 0)
+    remaining = outstanding_balance(debtor)
 
     payments = get_payment_history(tid, debtor_id)
     payment_count = len(payments)
@@ -974,6 +1106,7 @@ def get_debtor_payment_summary(tid, debtor_id):
         "debtor_name": debtor.get("name", ""),
         "amount_owed": amount_owed,
         "total_paid": total_paid,
+        "total_waived": total_waived,
         "remaining": remaining,
         "status": debtor.get("status", "DUE"),
         "payment_count": payment_count,
@@ -991,6 +1124,9 @@ def delete_payment(tid, payment_id):
         return False
 
     debtor_id = payment["debtor_id"]
+    if conn.execute("SELECT 1 FROM debt_waivers WHERE debtor_id=? LIMIT 1", (debtor_id,)).fetchone():
+        conn.close()
+        raise DebtWaiverRefused("This debt has a waiver recorded, so its payments cannot be removed.")
     conn.execute("DELETE FROM payment_history WHERE id=?", (payment_id,))
     conn.commit()
 
@@ -1245,8 +1381,11 @@ def update_debtor_from_sync(tid, debtor_id, external_key, updates, sync_source="
     """Update a debtor from sync data and log changes."""
     try:
         debtor = get_debtor(tid, debtor_id)
-        if not debtor or debtor.get("status") == CANCELLED:
+        if not debtor or debtor.get("status") in (CANCELLED, WRITTEN_OFF):
             return False
+        if float(debtor.get("total_waived") or 0) > 0:
+            # Part of this debt was waived here: the source never changes its original amount.
+            updates = {k: v for k, v in updates.items() if k != "amount_owed"}
 
         logged_changes = {}
         for field, new_value in updates.items():

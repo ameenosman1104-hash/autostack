@@ -101,6 +101,7 @@
   <li class="nav-item"><a class="nav-link {{ 'active' if filter=='active' }}" href="{{ url_for('debtors.index', filter='active') }}">Active</a></li>
   <li class="nav-item"><a class="nav-link {{ 'active' if filter=='paid' }}" href="{{ url_for('debtors.index', filter='paid') }}">Paid</a></li>
   <li class="nav-item"><a class="nav-link {{ 'active' if filter=='all' }}" href="{{ url_for('debtors.index', filter='all') }}">All</a></li>
+  <li class="nav-item"><a class="nav-link {{ 'active' if filter=='waived' }}" href="{{ url_for('debtors.index', filter='waived') }}" id="waivedTab">Written off{% if waived_count %} ({{ waived_count }}){% endif %}</a></li>
   <li class="nav-item"><a class="nav-link {{ 'active' if filter=='cancelled' }}" href="{{ url_for('debtors.index', filter='cancelled') }}" id="cancelledTab">Cancelled{% if cancelled_count %} ({{ cancelled_count }}){% endif %}</a></li>
 </ul>
 
@@ -162,6 +163,10 @@
           <td class="text-center">
             {% if d.status == 'CANCELLED' %}
               <span class="badge bg-dark">CANCELLED</span>
+            {% elif d.status == 'WRITTEN_OFF' %}
+              <span class="badge bg-warning text-dark" data-status="waived">WAIVED</span>
+            {% elif d.status == 'PAID' and d.total_waived %}
+              <span class="badge bg-success" data-status="paid-part-waived">PAID · PART WAIVED</span>
             {% elif d.status == 'PAID' %}
               <span class="badge bg-success">PAID</span>
             {% elif d.status == 'PARTIALLY_PAID' %}
@@ -173,6 +178,7 @@
             {% else %}
               <span class="badge bg-secondary">DUE</span>
             {% endif %}
+            {% if d.total_waived and not d.is_paid %}<div class="small text-muted" data-status="part-waived">R {{ "%.2f"|format(d.total_waived) }} waived</div>{% endif %}
           </td>
           <td class="text-center small">
             <div class="d-flex justify-content-center align-items-center gap-2">
@@ -784,7 +790,7 @@ async function doUpdateDebtorsFromFileHandle(file) {
     const message = `Ready to update debtors:\n\nAdded: ${result.added}\nUpdated: ${result.updated}\n\nContinue?`;
     if (confirm(message)) {
       syncDebtorModal.hide();
-      alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}${(result.needs_review || []).length ? `\n\nNot added, please check:\n- ${result.needs_review.map(r => r.reason).join('\n- ')}\nIf a row is a new debt, add it with Add Debtor.` : ''}`);
+      alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}${result.skipped_waived ? `\nNot re-created (written-off debts): ${result.skipped_waived}` : ''}${(result.needs_review || []).length ? `\n\nNot added, please check:\n- ${result.needs_review.map(r => r.reason).join('\n- ')}\nIf a row is a new debt, add it with Add Debtor.` : ''}`);
       setTimeout(() => location.reload(), 800);
     }
   } catch (err) {
@@ -889,7 +895,7 @@ async function doSyncFromDebtorConnection(connId, handleId) {
         const result = await syncResp.json();
 
         if (result.ok) {
-          alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}${(result.needs_review || []).length ? `\n\nNot added, please check:\n- ${result.needs_review.map(r => r.reason).join('\n- ')}\nIf a row is a new debt, add it with Add Debtor.` : ''}`);
+          alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}${result.skipped_waived ? `\nNot re-created (written-off debts): ${result.skipped_waived}` : ''}${(result.needs_review || []).length ? `\n\nNot added, please check:\n- ${result.needs_review.map(r => r.reason).join('\n- ')}\nIf a row is a new debt, add it with Add Debtor.` : ''}`);
           setTimeout(() => location.reload(), 800);
         } else {
           alert(`❌ ${result.msg}`);
@@ -915,7 +921,7 @@ async function doSyncFromDebtorConnection(connId, handleId) {
       const result = await syncResp.json();
 
       if (result.status === 'success') {
-        alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}${(result.needs_review || []).length ? `\n\nNot added, please check:\n- ${result.needs_review.map(r => r.reason).join('\n- ')}\nIf a row is a new debt, add it with Add Debtor.` : ''}`);
+        alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}${result.skipped_waived ? `\nNot re-created (written-off debts): ${result.skipped_waived}` : ''}${(result.needs_review || []).length ? `\n\nNot added, please check:\n- ${result.needs_review.map(r => r.reason).join('\n- ')}\nIf a row is a new debt, add it with Add Debtor.` : ''}`);
         setTimeout(() => location.reload(), 800);
       } else {
         alert(`❌ ${result.error}`);
@@ -986,7 +992,7 @@ async function doUpdateDebtorsFromFile() {
       await saveDebtorFileHandle(file);
       document.getElementById('debtorFileInput').value = '';
       syncDebtorModal.hide();
-      alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}${(result.needs_review || []).length ? `\n\nNot added, please check:\n- ${result.needs_review.map(r => r.reason).join('\n- ')}\nIf a row is a new debt, add it with Add Debtor.` : ''}`);
+      alert(`✓ Debtors synced!\nAdded: ${result.added}, Updated: ${result.updated}${result.skipped_cancelled ? `\nNot re-created (cancelled debts): ${result.skipped_cancelled}` : ''}${result.skipped_waived ? `\nNot re-created (written-off debts): ${result.skipped_waived}` : ''}${(result.needs_review || []).length ? `\n\nNot added, please check:\n- ${result.needs_review.map(r => r.reason).join('\n- ')}\nIf a row is a new debt, add it with Add Debtor.` : ''}`);
       setTimeout(() => location.reload(), 800);
     } else {
       btn.disabled = false;

@@ -360,6 +360,66 @@ CASHUP_STATEMENTS = (
 )
 
 
+# Debt waivers (part or all of a debt forgiven). This schema has no version number on purpose: the development
+# branch already uses versions 32-39 and checks MAX(version), so any new number here would make it skip its own
+# migrations after a merge (and its databases would skip this one). It is added when missing instead.
+DEBT_WAIVER_TRIGGERS = ("debt_waivers_are_permanent_update", "debt_waivers_are_permanent_delete",
+                        "debtors_total_waived_matches_waivers", "debtors_waived_amount_owed_locked",
+                        "debtors_written_off_stays_closed")
+DEBT_WAIVER_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS debt_waivers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        debtor_id INTEGER NOT NULL REFERENCES debtors(id),
+        invoice_id INTEGER,
+        amount REAL NOT NULL CHECK (amount > 0),
+        waiver_type TEXT NOT NULL CHECK (waiver_type IN ('discount', 'bad_debt')),
+        reason TEXT NOT NULL,
+        waived_by TEXT NOT NULL,
+        business_date TEXT NOT NULL,
+        waived_at_utc TEXT NOT NULL,
+        balance_before REAL NOT NULL,
+        balance_after REAL NOT NULL CHECK (balance_after >= 0),
+        request_key TEXT NOT NULL UNIQUE)""",
+    "CREATE INDEX IF NOT EXISTS idx_debt_waivers_debtor ON debt_waivers(debtor_id)",
+    "CREATE INDEX IF NOT EXISTS idx_debt_waivers_business_date ON debt_waivers(business_date)",
+    # A waiver is permanent history.
+    """CREATE TRIGGER IF NOT EXISTS debt_waivers_are_permanent_update BEFORE UPDATE ON debt_waivers
+       BEGIN SELECT RAISE(ABORT, 'Debt waivers are permanent and cannot be changed'); END""",
+    """CREATE TRIGGER IF NOT EXISTS debt_waivers_are_permanent_delete BEFORE DELETE ON debt_waivers
+       BEGIN SELECT RAISE(ABORT, 'Debt waivers are permanent and cannot be deleted'); END""",
+    # The waived total on a debt is always the sum of its waiver records: no edit, import or sync can change it.
+    """CREATE TRIGGER IF NOT EXISTS debtors_total_waived_matches_waivers BEFORE UPDATE OF total_waived ON debtors
+       WHEN ROUND(COALESCE(NEW.total_waived, 0), 2) IS NOT
+            (SELECT ROUND(COALESCE(SUM(amount), 0), 2) FROM debt_waivers WHERE debtor_id = NEW.id)
+       BEGIN SELECT RAISE(ABORT, 'The waived amount comes only from recorded waivers'); END""",
+    # Once part of a debt is waived, its original amount is fixed.
+    """CREATE TRIGGER IF NOT EXISTS debtors_waived_amount_owed_locked BEFORE UPDATE OF amount_owed ON debtors
+       WHEN NEW.amount_owed IS NOT OLD.amount_owed
+            AND EXISTS (SELECT 1 FROM debt_waivers WHERE debtor_id = OLD.id)
+       BEGIN SELECT RAISE(ABORT, 'This debt has a waiver recorded, so its original amount cannot be changed'); END""",
+    # A fully waived debt stays closed.
+    """CREATE TRIGGER IF NOT EXISTS debtors_written_off_stays_closed BEFORE UPDATE OF status, is_paid ON debtors
+       WHEN OLD.status = 'WRITTEN_OFF' AND (NEW.status IS NOT 'WRITTEN_OFF' OR NEW.is_paid IS NOT 1)
+       BEGIN SELECT RAISE(ABORT, 'A written-off debt stays closed'); END""",
+)
+
+
+def debt_waiver_schema_present(conn):
+    names = conn.execute(
+        f"SELECT COUNT(*) FROM sqlite_master WHERE name IN ({','.join('?' * (len(DEBT_WAIVER_TRIGGERS) + 1))})",
+        ("debt_waivers",) + DEBT_WAIVER_TRIGGERS).fetchone()[0]
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(debtors)")}
+    return names == len(DEBT_WAIVER_TRIGGERS) + 1 and "total_waived" in columns
+
+
+def ensure_debt_waiver_schema(conn):
+    """Additive only: a new table, a new column defaulting to 0 and guard triggers. Existing rows are not changed."""
+    if "total_waived" not in {r[1] for r in conn.execute("PRAGMA table_info(debtors)")}:
+        conn.execute("ALTER TABLE debtors ADD COLUMN total_waived REAL NOT NULL DEFAULT 0")
+    for statement in DEBT_WAIVER_STATEMENTS:
+        conn.execute(statement)
+
+
 def migrate_tenant_db(tenant_id, db_path):
     """Apply all pending migrations to a tenant database."""
     backup_path = None
@@ -368,14 +428,14 @@ def migrate_tenant_db(tenant_id, db_path):
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(db_path, timeout=MIGRATION_BUSY_TIMEOUT_SECONDS)
         # Current databases take neither a write lock nor a backup.
-        if get_schema_version(conn) >= LATEST_SCHEMA_VERSION:
+        if get_schema_version(conn) >= LATEST_SCHEMA_VERSION and debt_waiver_schema_present(conn):
             return None
 
         # Table rebuilds need FK enforcement off before BEGIN; the FK check below still runs before commit.
         conn.execute("PRAGMA foreign_keys = OFF")
         conn.execute("BEGIN IMMEDIATE")
         # Another worker may have finished the upgrade while this one waited for the lock.
-        if get_schema_version(conn) >= LATEST_SCHEMA_VERSION:
+        if get_schema_version(conn) >= LATEST_SCHEMA_VERSION and debt_waiver_schema_present(conn):
             conn.rollback()
             return None
         has_tables = conn.execute(
@@ -1183,6 +1243,12 @@ def migrate_tenant_db(tenant_id, db_path):
             except Exception as e:
                 conn.rollback()
                 raise RuntimeError(f"Migration 31 failed: {e}")
+
+        try:
+            ensure_debt_waiver_schema(conn)
+        except Exception as e:
+            conn.rollback()
+            raise RuntimeError(f"Debt waiver schema failed: {e}")
 
         if conn.execute("PRAGMA foreign_key_check").fetchall():
             raise RuntimeError("Foreign key violations; migration rolled back")
