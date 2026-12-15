@@ -521,6 +521,21 @@ def cancel_debtor(tid, did, reason, cancelled_by):
         conn.close()
 
 
+def matches_cancelled_debt(tid, name, amount):
+    """True if a cancelled debt has this name and amount: an import row for it must not re-create it."""
+    try:
+        amount = round(float(amount or 0), 2)
+    except (TypeError, ValueError):
+        return False
+    conn = get_conn(tid)
+    try:
+        return conn.execute("""SELECT 1 FROM debtors WHERE status=? AND LOWER(TRIM(name))=LOWER(TRIM(?))
+                               AND ABS(COALESCE(amount_owed,0) - ?) < 0.005 LIMIT 1""",
+                            (CANCELLED, str(name or ""), amount)).fetchone() is not None
+    finally:
+        conn.close()
+
+
 def get_cancellation(tid, did):
     """The cancellation record of a debt: date, reason, who and the figures at the time, or None."""
     conn = get_conn(tid)

@@ -323,3 +323,111 @@ def test_routes_require_sign_in_and_csrf(shop):
                 "/debtors/delete-selected", f"/debtors/{shop['plain']}/mark-paid"):
         assert anonymous.post(url).status_code in (302, 400), url
     assert get_debtor(shop["tid"], shop["plain"])["status"] != "CANCELLED"
+
+
+# ── Deployment checks: Paid tab, reports, imports and syncs, default view ──
+
+def test_a_fully_paid_debt_moves_to_paid_with_its_whole_history(shop, client):
+    tid, did = shop["tid"], shop["paid"]                                 # R500, R200 already paid
+    client.post(f"/debtors/{did}/record-payment", data={"amount": "120", "payment_method": "card"})
+    client.post(f"/debtors/{did}/record-payment", data={"amount": "180", "payment_method": "eft"})
+    debtor = get_debtor(tid, did)
+    assert debtor["is_paid"] == 1 and debtor["status"] == "PAID" and debtor["total_paid_to_date"] == 500
+    assert "Has Payments" in client.get("/debtors/paid").get_data(as_text=True)
+    assert "Has Payments" not in client.get("/debtors/").get_data(as_text=True)
+    history = rows(tid, "SELECT amount_paid, payment_method FROM payment_history WHERE debtor_id=? ORDER BY id", did)
+    assert [(h["amount_paid"], h["payment_method"]) for h in history] == [(200, "cash"), (120, "card"), (180, "eft")]
+    detail = client.get(f"/debtors/{did}/detail").get_data(as_text=True)
+    for amount in ("R 200.00", "R 120.00", "R 180.00"):
+        assert amount in detail
+
+
+def test_cancelled_debts_are_not_payments_revenue_or_settled_debts(shop, client):
+    from app.services import cashup, shop_alerts
+    from app.services.shop_time import business_date_for
+    tid = shop["tid"]
+    today = business_date_for()
+    before_day, before_payments = cashup.day_summary(tid, today), rows(tid, "SELECT * FROM payment_history")
+    before_invoices = rows(tid, "SELECT * FROM invoices")
+    cancel(client, shop["plain"])
+    assert cashup.day_summary(tid, today) == before_day                 # no receipt, no sale
+    assert rows(tid, "SELECT * FROM payment_history") == before_payments
+    assert rows(tid, "SELECT * FROM invoices") == before_invoices
+    assert "No Payments" not in client.get("/debtors/paid").get_data(as_text=True)          # not "settled"
+    report = shop_alerts.compose(tid, "debtors")
+    assert "No Payments" not in json.dumps(report, default=str) and "Has Payments" in json.dumps(report, default=str)
+    from app.services.print_documents import debtor_statement
+    assert debtor_statement(tid, shop["plain"])["paid"] == 0
+
+
+def _cancel_plain(shop, client):
+    cancel(client, shop["plain"])                                        # "No Payments", R300
+    return everything(shop["tid"])
+
+
+def _wizard_import(client, rows_, dup):
+    import base64
+    fields = ["name", "phone", "email", "amount_owed", "date_of_purchase", "products_owed", "notes", "notify_method",
+              "reminder_days"]
+    data = {"phase": "confirm", "dup_handling": dup, "date_format": "%Y-%m-%d",
+            "rows_json": base64.b64encode(json.dumps(rows_).encode()).decode()}
+    for f in fields:
+        data[f] = [str(r.get(f, "")) for r in rows_]
+    return client.post("/debtors/import", data=data, follow_redirects=True)
+
+
+@pytest.mark.parametrize("dup", ["skip", "overwrite", "add"])
+def test_the_import_wizard_never_recreates_a_cancelled_debt(shop, client, dup):
+    before = _cancel_plain(shop, client)
+    row = {"name": "no payments", "phone": "082 111 2222", "amount_owed": "300.00", "date_of_purchase": "2026-09-01",
+           "reminder_days": "28"}
+    page = _wizard_import(client, [row], dup).get_data(as_text=True)
+    assert "match cancelled debts and were not re-created" in page
+    assert everything(shop["tid"]) == before
+    new = dict(row, name="Brand New Debtor")                            # other rows still import
+    _wizard_import(client, [new], dup)
+    assert [d["name"] for d in rows(shop["tid"], "SELECT name FROM debtors WHERE name='Brand New Debtor'")] == \
+        ["Brand New Debtor"]
+
+
+def test_update_from_file_never_reopens_or_recreates_a_cancelled_debt(shop, client):
+    import io
+    before = _cancel_plain(shop, client)
+    csv = "Name,Email,Amount\nNo Payments,new@example.com,300\nHas Payments,paid@example.com,500\n"
+    response = client.post("/debtors/sync-from-file", data={"file": (io.BytesIO(csv.encode()), "debtors.csv")},
+                           content_type="multipart/form-data")
+    assert response.status_code == 200 and response.json["ok"], response.json
+    assert response.json["skipped_cancelled"] == 1
+    cancelled_now = get_debtor(shop["tid"], shop["plain"])
+    assert cancelled_now == [d for d in before[0] if d["id"] == shop["plain"]][0]   # untouched, still cancelled
+    assert len(rows(shop["tid"], "SELECT * FROM debtors")) == len(before[0])     # nothing re-created
+    assert get_debtor(shop["tid"], shop["paid"])["email"] == "paid@example.com"   # open debts still update
+
+
+def test_external_sync_never_reopens_or_recreates_a_cancelled_debt(shop, client):
+    from app.services.excel_sync import detect_and_apply_changes
+    conn = get_conn(shop["tid"])
+    conn.execute("UPDATE debtors SET external_key='INV-9', external_source='api', sync_status='synced' WHERE id=?",
+                 (shop["plain"],))
+    conn.commit(); conn.close()
+    before = _cancel_plain(shop, client)
+    rows_ = [{"Key": "INV-9", "Name": "No Payments", "Amount": "300", "Date": "2026-10-01", "Email": "x@example.com"}]
+    for _ in range(2):
+        stats = detect_and_apply_changes(shop["tid"], "api", {}, {"name": "Name", "amount_owed": "Amount",
+                                                                  "date_of_purchase": "Date", "email": "Email"},
+                                         "Key", snapshot_data=rows_)
+        assert stats["added"] == 0 and stats["updated"] == 0 and not stats["errors"], stats
+        assert stats["skipped_cancelled"] == 1
+    after = everything(shop["tid"])
+    assert after[1] == before[1] and len(after[0]) == len(before[0])
+    assert get_debtor(shop["tid"], shop["plain"])["status"] == "CANCELLED"
+    assert get_debtor(shop["tid"], shop["plain"])["is_paid"] == 1
+
+
+def test_outstanding_is_the_default_view(shop, client):
+    conn = get_conn(shop["tid"])
+    conn.execute("UPDATE debtors SET is_paid=1, status='PAID' WHERE id=?", (shop["paid"],))
+    conn.commit(); conn.close()
+    page = client.get("/debtors/").get_data(as_text=True)
+    assert "No Payments" in page and "Has Payments" not in page
+    assert re.search(r'class="nav-link active"[^>]*href="[^"]*/debtors/active"', page)

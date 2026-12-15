@@ -268,6 +268,10 @@ def detect_and_apply_changes(tid, source_type, config, mapping, unique_key_field
                 # Update existing debtor
                 debtor = existing_debtors[external_key]
                 did = debtor["id"]
+                if debtor.get("status") == "CANCELLED":
+                    # A cancelled debt is closed history: the source never updates, reopens or re-creates it.
+                    stats["skipped_cancelled"] = stats.get("skipped_cancelled", 0) + 1
+                    continue
 
                 # Don't overwrite custom reminders
                 if debtor.get("reminder_mode") == "custom_interval":

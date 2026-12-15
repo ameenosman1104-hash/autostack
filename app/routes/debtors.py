@@ -5,6 +5,7 @@ from flask_login import login_required, current_user
 from ..tenant_db import (get_all_debtors, get_debtor, get_debtor_by_name,
                           add_debtor, update_debtor, CANCELLED, DebtorCancelled, DebtorCancellationBlocked,
                           cancel_debtor, cancellation_blocker, get_cancellation, get_cancelled_debtors,
+                          matches_cancelled_debt,
                           get_conn, shop_business_today,
                           next_reminder, save_setting, get_all_settings, get_setting,
                           add_payment, get_payment_history, get_debtor_payment_summary,
@@ -726,7 +727,7 @@ def import_debtors():
                     except: continue
                 return d
 
-            imported = skipped = 0
+            imported = skipped = skipped_cancelled = 0
             for i, row in enumerate(rows):
                 if str(i) in dels:
                     continue
@@ -748,6 +749,11 @@ def import_debtors():
                         notify_method    = fv("notify_method") or "email",
                         reminder_days    = int(fv("reminder_days") or 14),
                     )
+                    if matches_cancelled_debt(tid, name, kwargs["amount_owed"]):
+                        # The same debt was cancelled: an import never re-creates it, whatever the duplicate setting.
+                        skipped += 1
+                        skipped_cancelled += 1
+                        continue
                     if dup_handling == "overwrite":
                         existing = get_debtor_by_name(tid, name)
                         if existing:
@@ -772,6 +778,9 @@ def import_debtors():
             log_debtor_import(tid, source, imported, 0, skipped)
 
             flash(f"Imported {imported} debtor(s).{' '+str(skipped)+' skipped.' if skipped else ''}", "success")
+            if skipped_cancelled:
+                flash(f"{skipped_cancelled} row(s) match cancelled debts and were not re-created. "
+                      "Cancelled debts stay under the Cancelled tab.", "info")
             return redirect(url_for("debtors.index"))
 
     return render_template("debtors_import.html", phase="upload",
@@ -905,7 +914,8 @@ def sync_from_file():
 
         # Get existing debtors
         all_debtors = get_all_debtors(tid, show_paid=True)
-        by_name = {d.get("name", "").lower(): d for d in all_debtors}
+        # Cancelled debts are closed history: a file never updates or reopens them.
+        by_name = {d.get("name", "").lower(): d for d in all_debtors if d.get("status") != CANCELLED}
         by_id = {d["id"]: d for d in all_debtors}
 
         # Guess mapping
@@ -915,7 +925,7 @@ def sync_from_file():
             return row.get(col, default).strip() if col else default
 
         # Process rows
-        updated = added = 0
+        updated = added = skipped_cancelled = 0
         for row in rows:
             name = _v(mapping.get("name", ""), row)
             if not name:
@@ -943,6 +953,8 @@ def sync_from_file():
                 if updates:
                     update_debtor(tid, existing["id"], **updates)
                     updated += 1
+            elif matches_cancelled_debt(tid, name, amt):
+                skipped_cancelled += 1          # the same debt was cancelled: never re-create it
             else:
                 # Add new debtor
                 did = add_debtor(tid, name, email=email, phone=phone, amount_owed=amt)
@@ -965,7 +977,7 @@ def sync_from_file():
             except Exception as e:
                 current_app.logger.warning(f"Could not update connection metadata: {e}")
 
-        return jsonify(ok=True, added=added, updated=updated)
+        return jsonify(ok=True, added=added, updated=updated, skipped_cancelled=skipped_cancelled)
     except Exception as e:
         return jsonify(ok=False, msg=str(e)), 400
 
