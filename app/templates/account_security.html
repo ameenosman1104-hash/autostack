@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex align-items-center gap-2 mb-3">
+  <a href="{{ url_for('settings.index') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-chevron-left me-1"></i>Settings</a>
+  <div class="page-title mb-0"><i class="bi bi-shield-lock me-2"></i>Account &amp; Security</div>
+</div>
+
+<div style="max-width:560px;">
+  <div class="card mb-3" id="accountSummary">
+    <div class="card-body small">
+      <div><span class="text-muted">Username:</span> <strong>{{ account.username }}</strong></div>
+      <div><span class="text-muted">Email:</span> {{ account.email or 'not set' }}</div>
+      <div><span class="text-muted">Sign-in:</span> password{% if google_linked %} and Google{% endif %}</div>
+      {% if last_change %}<div><span class="text-muted">Password last changed:</span> {{ last_change.created_at }} UTC ({{ last_change.method }})</div>{% endif %}
+      <div class="text-muted mt-2">This one password is used to sign in and to confirm cancelling or waiving a debt.</div>
+    </div>
+  </div>
+
+  {% if google_verified %}
+  <div class="card mb-3 border-success" id="setPasswordCard">
+    <div class="card-header">Set a new password</div>
+    <div class="card-body">
+      <p class="small text-muted">You confirmed with Google. Choose a password within 10 minutes. Google sign-in keeps working.</p>
+      <form method="POST" action="{{ url_for('account_security.set_password_after_google') }}" id="setPasswordForm">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="text" name="username" value="{{ account.username }}" autocomplete="username" hidden>
+        <div class="mb-2"><label class="form-label small mb-1" for="setNew">New password</label>
+          <input type="password" class="form-control" id="setNew" name="new_password" minlength="{{ min_length }}" maxlength="128" autocomplete="new-password" required></div>
+        <div class="mb-2"><label class="form-label small mb-1" for="setConfirm">Confirm new password</label>
+          <input type="password" class="form-control" id="setConfirm" name="confirm_password" minlength="{{ min_length }}" maxlength="128" autocomplete="new-password" required></div>
+        <button type="submit" class="btn btn-primary w-100">Set password</button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="card mb-3" id="changePasswordCard">
+    <div class="card-header">Change password</div>
+    <div class="card-body">
+      <form method="POST" action="{{ url_for('account_security.change_password') }}" id="changePasswordForm">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="text" name="username" value="{{ account.username }}" autocomplete="username" hidden>
+        <div class="mb-2"><label class="form-label small mb-1" for="currentPassword">Current password</label>
+          <input type="password" class="form-control" id="currentPassword" name="current_password" autocomplete="current-password" required></div>
+        <div class="mb-2"><label class="form-label small mb-1" for="newPassword">New password</label>
+          <input type="password" class="form-control" id="newPassword" name="new_password" minlength="{{ min_length }}" maxlength="128" autocomplete="new-password" required></div>
+        <div class="mb-2"><label class="form-label small mb-1" for="confirmPassword">Confirm new password</label>
+          <input type="password" class="form-control" id="confirmPassword" name="confirm_password" minlength="{{ min_length }}" maxlength="128" autocomplete="new-password" required></div>
+        <div class="form-text mb-2">At least {{ min_length }} characters. A phrase of a few unrelated words works well. Other devices are signed out after a change.</div>
+        <button type="submit" class="btn btn-primary w-100">Change password</button>
+      </form>
+    </div>
+  </div>
+
+  {% if google_linked and google_enabled and not google_verified %}
+  <div class="card mb-3" id="googleSetCard">
+    <div class="card-body">
+      <div class="fw-semibold mb-1">Signed up with Google, or don't know your current password?</div>
+      <p class="small text-muted mb-2">Confirm with the Google account connected to AutoStack, then set a password.</p>
+      <a href="{{ url_for('account_security.verify_google') }}" class="btn btn-outline-secondary w-100" id="confirmWithGoogle">Confirm with Google</a>
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

@@ -87,6 +87,7 @@
           <div class="field"><label for="password">Password</label><input id="password" type="password" name="password" placeholder="Enter your password" autocomplete="current-password" required></div>
           <button type="submit">Sign in</button>
         </form>
+        <p class="register" style="margin-bottom:4px"><a href="{{ url_for('account_security.forgot_password') }}" id="forgotPasswordLink">Forgot your password?</a></p>
         <p class="register">New to AutoStack? <a href="{{ url_for('auth.register') }}">Create an account</a></p>
       </section>
     </main>

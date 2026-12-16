@@ -53,7 +53,23 @@ def finish_login(user):
     from .auth import User
     session.clear()  # Remove pending identity and any previous admin impersonation.
     login_user(User(user))
+    from .account_security import stamp_session
+    stamp_session(user)
     return redirect(url_for("dashboard.index"))
+
+def finish_reauth(reauth, linked):
+    """Account & Security: the Google account must be the one connected to the signed-in AutoStack account."""
+    from flask_login import current_user
+    if (not current_user.is_authenticated or reauth.get("uid") != str(current_user.id)
+            or reauth.get("expires", 0) < time.time()):
+        flash("Google confirmation expired. Please try again.", "warning")
+        return redirect(url_for("account_security.account"))
+    if not linked or str(linked["id"]) != str(current_user.id):
+        flash("That Google account is not the one connected to your AutoStack account. Nothing was changed.", "danger")
+        return redirect(url_for("account_security.account"))
+    session["google_verified"] = {"uid": str(current_user.id), "until": time.time() + 600}
+    flash("Confirmed with Google. Set your new password below within 10 minutes.", "success")
+    return redirect(url_for("account_security.account"))
 
 @bp.route("/auth/google")
 def start():
@@ -66,6 +82,13 @@ def start():
         flash("Google sign-in configuration needs attention.", "danger")
         return redirect(url_for("auth.login"))
     session.pop("google_pending", None)
+    session.pop("google_reauth", None)
+    if request.args.get("intent") == "reauth":
+        # Re-confirming the signed-in person's identity (Account & Security), not a sign-in.
+        from flask_login import current_user
+        if not current_user.is_authenticated:
+            return redirect(url_for("auth.login"))
+        session["google_reauth"] = {"uid": str(current_user.id), "expires": time.time() + 600}
     try:
         return provider().authorize_redirect(uri, prompt="select_account")
     except Exception:
@@ -88,6 +111,9 @@ def callback():
             linked = conn.execute("SELECT t.* FROM tenants t JOIN google_identities g ON t.id=g.tenant_id WHERE g.subject=?", (info["sub"],)).fetchone()
         finally:
             conn.close()
+        reauth = session.pop("google_reauth", None)
+        if reauth:
+            return finish_reauth(reauth, linked)
         if linked:
             return finish_login(dict(linked))
         session["google_pending"] = {"sub":info["sub"], "email":info["email"], "expires":time.time()+600}

@@ -25,6 +25,9 @@ def load_user(uid):
     data = get_user_by_id(int(uid))
     if not data or not data["is_active"]:
         return None
+    from .account_security import session_is_current
+    if not session_is_current(data):
+        return None                       # the password changed after this session signed in
     # Restore impersonation from session
     data["impersonate_id"] = session.get("impersonate_id") if data["is_admin"] else None
     return User(data)
@@ -47,6 +50,8 @@ def login():
                 return render_template("login.html")
             user = User(user_data)
             login_user(user)
+            from .account_security import stamp_session
+            stamp_session(user_data)
             record_login_attempt(username, True)
             return redirect(url_for("dashboard.index"))
         record_login_attempt(username, False)

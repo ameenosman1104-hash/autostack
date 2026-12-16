@@ -76,6 +76,8 @@ def create_app():
     from .routes.cashup import cashup_bp
 
     app.register_blueprint(auth_bp)
+    from .account_security import bp as account_security_bp
+    app.register_blueprint(account_security_bp)
     app.register_blueprint(admin_bp,       url_prefix="/admin")
     app.register_blueprint(dashboard_bp)
     app.register_blueprint(inventory_bp,   url_prefix="/inventory")

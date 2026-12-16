@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} — AutoStack</title>
+  <meta name="theme-color" content="#1a1a1a">
+  <meta name="referrer" content="no-referrer">
+  <style>
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100vh; display:grid; place-items:center; background:#1a1a1a; color:#fff; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; line-height:1.6; padding:20px; }
+    .card { width:100%; max-width:420px; background:#242424; border:1px solid #2a2a2a; border-radius:20px; padding:32px; }
+    h1 { margin:0 0 8px; font-size:24px; color:#00ff64; }
+    p { color:#c4d0df; font-size:14px; }
+    label { display:block; font-size:14px; font-weight:600; margin-bottom:7px; color:#e0e0e0; }
+    input { width:100%; min-height:48px; border:1px solid #2a2a2a; border-radius:8px; padding:12px; font:inherit; font-size:15px; background:#1a1a1a; color:#fff; }
+    .field { margin-bottom:18px; }
+    button { width:100%; min-height:48px; border:0; border-radius:8px; background:#00ff64; color:#1a1a1a; font:inherit; font-weight:650; cursor:pointer; }
+    input:focus-visible,button:focus-visible,a:focus-visible { outline:3px solid #00ff64; outline-offset:3px; }
+    .alert { border:1px solid #3a3a3a; background:#1f1f1f; border-radius:8px; padding:10px 12px; margin-bottom:16px; font-size:14px; }
+    .back { display:block; margin-top:16px; color:#e0e0e0; font-size:14px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for cat, msg in messages %}<div class="alert" role="alert">{{ msg }}</div>{% endfor %}
+    {% endwith %}
+    {% block body %}{% endblock %}
+    <a class="back" href="{{ url_for('auth.login') }}">Back to sign in</a>
+  </main>
+</body>
+</html>

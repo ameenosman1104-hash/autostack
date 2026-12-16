@@ -31,6 +31,13 @@ def init_main_db():
                 is_active    INTEGER DEFAULT 1,
                 created_at   TEXT DEFAULT (datetime('now'))
             );
+            CREATE TABLE IF NOT EXISTS password_events (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+                method     TEXT NOT NULL,
+                created_at TEXT DEFAULT (datetime('now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_password_events_tenant ON password_events(tenant_id);
             CREATE TABLE IF NOT EXISTS local_file_pairing_tokens (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 tenant_id INTEGER NOT NULL,
@@ -96,11 +103,15 @@ def create_tenant(business_name, username, email, password):
 
 def update_tenant(tid, **kwargs):
     conn = get_conn()
-    if "password" in kwargs:
+    password_changed = "password" in kwargs
+    if password_changed:
         kwargs["password_hash"] = generate_password_hash(kwargs.pop("password"))
     sets = ", ".join(f"{k}=?" for k in kwargs)
     vals = list(kwargs.values()) + [tid]
     conn.execute(f"UPDATE tenants SET {sets} WHERE id=?", vals)
+    if password_changed:
+        # Recorded so that sessions and reset links from before the change stop working (no password is stored).
+        conn.execute("INSERT INTO password_events (tenant_id, method) VALUES (?, 'set by administrator')", (tid,))
     conn.commit()
     conn.close()
 

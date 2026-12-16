@@ -56,18 +56,18 @@ def _extract_email(raw):
     return m.group(0) if m else raw.strip()
 
 
-def _via_email(tid, debtor, message):
+def _via_email(tid, debtor, message, subject=None):
     """Route email through Gmail OAuth if connected, otherwise use SMTP."""
     # Check if Gmail OAuth is connected
     from ..gmail_oauth import get_authorized_email
     gmail_email = get_authorized_email(tid)
 
     if gmail_email:
-        return _via_gmail(tid, debtor, message, gmail_email)
+        return _via_gmail(tid, debtor, message, gmail_email, subject=subject)
     else:
-        return _via_smtp(tid, debtor, message)
+        return _via_smtp(tid, debtor, message, subject=subject)
 
-def _via_smtp(tid, debtor, message):
+def _via_smtp(tid, debtor, message, subject=None):
     smtp_host = get_setting(tid, "email_smtp_host", "smtp.gmail.com")
     smtp_port = int(get_setting(tid, "email_smtp_port", "587"))
     sender    = get_setting(tid, "email_sender", "")
@@ -88,7 +88,7 @@ def _via_smtp(tid, debtor, message):
         return False, f"No email address for {debtor['name']}."
 
     business = get_setting(tid, "business_name", "Inventory Tracker")
-    subject  = f"Payment Reminder — {business}"
+    subject  = subject or f"Payment Reminder — {business}"
 
     try:
         import ssl
@@ -126,7 +126,7 @@ def _via_smtp(tid, debtor, message):
             return False, f"Email error: {error_str}"
 
 
-def _via_gmail(tid, debtor, message, sender):
+def _via_gmail(tid, debtor, message, sender, subject=None):
     """Send email via Gmail API."""
     try:
         from ..gmail_oauth import get_gmail_token
@@ -172,7 +172,7 @@ def _via_gmail(tid, debtor, message, sender):
 
         # Build message
         business = get_setting(tid, "business_name", "Inventory Tracker")
-        subject = f"Payment Reminder — {business}"
+        subject = subject or f"Payment Reminder — {business}"
 
         msg_text = f"Subject: {subject}\nFrom: {sender}\nTo: {to_email}\n\n{message}"
         message_bytes = msg_text.encode("utf-8")
