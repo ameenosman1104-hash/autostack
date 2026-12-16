@@ -94,7 +94,7 @@
       <div class="card-header"><i class="bi bi-pie-chart me-2"></i>Inventory by Category</div>
       <div class="card-body">
         {% if cat_totals %}
-          {% set max_cat = cat_totals[0][1] if cat_totals else 1 %}
+          {% set max_cat = (cat_totals[0][1] if cat_totals else 0) or 1 %}
           {% for cat, val in cat_totals[:8] %}
           <div class="d-flex justify-content-between align-items-center mb-1">
             <span class="small text-truncate" style="max-width:180px;" title="{{ cat }}">{{ cat }}</span>
@@ -129,9 +129,9 @@
             </tr>
           </thead>
           <tbody>
-            {% for i, p in top_sold|enumerate %}
+            {% for p in top_sold %}
             <tr>
-              <td class="text-muted">{{ i+1 }}</td>
+              <td class="text-muted">{{ loop.index }}</td>
               <td class="fw-semibold" style="max-width:200px;white-space:normal;">{{ p.product_name }}</td>
               <td class="text-center">{{ "%.0f"|format(p.total_qty) }}</td>
               <td class="text-end text-success">R {{ "%.2f"|format(p.total_revenue) }}</td>
@@ -161,9 +161,9 @@
             </tr>
           </thead>
           <tbody>
-            {% for i, p in top_value|enumerate %}
+            {% for p in top_value %}
             <tr>
-              <td class="text-muted">{{ i+1 }}</td>
+              <td class="text-muted">{{ loop.index }}</td>
               <td class="fw-semibold" style="max-width:200px;white-space:normal;">{{ p.name }}</td>
               <td class="text-center">{{ p.current_stock }}</td>
               <td class="text-end fw-bold text-primary">

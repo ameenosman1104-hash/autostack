@@ -369,13 +369,7 @@ def test_reports_separate_gross_sales_discounts_and_bad_debts(shop, client):
     assert s["pos_sales_after_discounts_month"] == pytest.approx(s["pos_sales_month"] - 40)
     assert s["discount"] == {"all": 65, "month": 65, "count": 2}
     assert s["bad_debt"] == {"all": 60, "month": 60, "count": 1}
-    # The Reports page already fails on 25c9b63 for any shop with stock items (the category bar divides by zero for
-    # zero-cost stock, and the top-items tables use a missing "enumerate" filter). That bug is not part of this work,
-    # so the test shop's one product is archived here and the waiver card is checked on its own.
-    conn = get_conn(tid)
-    conn.execute("UPDATE products SET deleted=1")
-    conn.commit(); conn.close()
-    page = client.get("/reports/").get_data(as_text=True)
+    page = client.get("/reports/").get_data(as_text=True)          # the shop has stock (the POS sale's tyre)
     report = page.split('id="waiverReport"')[1]
     assert 'data-figure="pos-discounts">-R 40.00' in report and 'data-figure="bad-debt-month">R 60.00' in report
     assert 'data-figure="discount-month">R 65.00' in report and "no VAT" in report
@@ -420,3 +414,64 @@ def test_the_waiver_schema_is_added_without_a_version_number(shop, dev_versions)
     finally:
         conn.close()
     assert migrate_tenant_db(tid, path) is None                      # already current: no lock, no backup
+
+
+# ── Reports page with stock (crash on 25c9b63) ─────────────────────────────
+
+@pytest.mark.parametrize("cost", [0, 50], ids=["zero-cost-stock", "costed-stock"])
+def test_reports_page_works_for_shops_with_stock(shop, client, cost):
+    from app.tenant_db import add_sale
+    tid = shop["tid"]
+    conn = get_conn(tid)
+    a = conn.execute("INSERT INTO products (code, name, category, current_stock, last_cost_price, deleted) "
+                     "VALUES ('A1', 'Tyre A', 'Tyres', 4, ?, 0)", (cost,)).lastrowid
+    conn.execute("INSERT INTO products (code, name, category, current_stock, last_cost_price, deleted) "
+                 "VALUES ('B1', 'Tube B', 'Tubes', 2, ?, 0)", (cost / 2,))
+    conn.commit(); conn.close()
+    add_sale(tid, a, "A1", "Tyre A", 1, 120)                         # a top-selling product
+    response = client.get("/reports/")
+    assert response.status_code == 200
+    page = response.get_data(as_text=True)
+    lower = page.split("Top Selling Products")[1]                    # top sellers, then the most valuable stock
+    assert "Tyre A" in lower
+    if cost:
+        assert "Tube B" in lower                                     # costed stock is listed by value
+    assert 'id="waiverReport"' in page
+
+
+# ── Migration: atomic, repeatable, backed up ──────────────────────────────
+
+def test_a_failing_waiver_migration_changes_nothing_and_leaves_a_valid_backup(shop, monkeypatch):
+    from app import db_migrations
+    from app.tenant_db import _db_path
+    tid = shop["tid"]
+    path = _db_path(tid)
+    _strip_waiver_schema(path)
+    conn = sqlite3.connect(path)
+    debtors_before = conn.execute("SELECT * FROM debtors ORDER BY id").fetchall()
+    payments_before = conn.execute("SELECT * FROM payment_history ORDER BY id").fetchall()
+    conn.close()
+    monkeypatch.setattr(db_migrations, "DEBT_WAIVER_STATEMENTS",
+                        db_migrations.DEBT_WAIVER_STATEMENTS + ("CREATE TABLE broken (",))   # fails at the very end
+    with pytest.raises(RuntimeError, match="Debt waiver schema failed"):
+        db_migrations.migrate_tenant_db(tid, path)
+    conn = sqlite3.connect(path)
+    try:
+        assert not db_migrations.debt_waiver_schema_present(conn)
+        assert "total_waived" not in {r[1] for r in conn.execute("PRAGMA table_info(debtors)")}
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='debt_waivers'").fetchone()
+        assert conn.execute("SELECT * FROM debtors ORDER BY id").fetchall() == debtors_before
+    finally:
+        conn.close()
+    monkeypatch.undo()
+    backup = db_migrations.migrate_tenant_db(tid, path)              # the real migration then succeeds
+    assert backup and os.path.exists(backup)
+    copy = sqlite3.connect(backup)                                   # the backup is a valid copy of the old database
+    try:
+        assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert copy.execute("SELECT * FROM debtors ORDER BY id").fetchall() == debtors_before
+        assert copy.execute("SELECT * FROM payment_history ORDER BY id").fetchall() == payments_before
+        assert not copy.execute("SELECT 1 FROM sqlite_master WHERE name='debt_waivers'").fetchone()
+    finally:
+        copy.close()
+    assert db_migrations.migrate_tenant_db(tid, path) is None        # repeat: nothing to do, no new backup
