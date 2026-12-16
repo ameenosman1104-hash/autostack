@@ -276,13 +276,14 @@ def test_full_day_through_the_routes(client, shop, clock):
     assert cu.movements(admin_tid, DAY)[0]["amount_cents"] == 1250
     client.post("/cashup/movement", data={"csrf_token": token, "kind": "expense", "amount": "abc", "reason": "Bad"})
     assert len(cu.movements(admin_tid, DAY)) == 1, "invalid amounts are refused"
-    bad_close = client.post("/cashup/close", data={"csrf_token": token, "counted_cash": "1.00"}, follow_redirects=True)
+    bad_close = client.post("/cashup/close", data={"csrf_token": token, "business_date": DAY, "counted_cash": "1.00"},
+                            follow_redirects=True)
     assert cu.cash_up_status(admin_tid, DAY)["status"] == "open", "closing needs the confirmation"
     assert bad_close.status_code == 200
     # Expected: 500.00 float + 100.00 cash sale - 12.50 expense = 587.50. Counting exactly that closes the day.
-    client.post("/cashup/close", data={"csrf_token": token, "counted_cash": "587.50", "confirm": "yes"})
+    client.post("/cashup/close", data={"csrf_token": token, "business_date": DAY, "counted_cash": "587.50", "confirm": "yes"})
     assert cu.cash_up_status(admin_tid, DAY)["status"] == "closed"
-    client.post("/cashup/close", data={"csrf_token": token, "counted_cash": "587.50", "confirm": "yes"})
+    client.post("/cashup/close", data={"csrf_token": token, "business_date": DAY, "counted_cash": "587.50", "confirm": "yes"})
     assert cu.cash_up_status(admin_tid, DAY)["counted_cash_cents"] == 58_750, "a second close changes nothing"
     detail = client.get(f"/cashup/{DAY}")
     assert detail.status_code == 200 and "cannot be edited" in detail.get_data(as_text=True)

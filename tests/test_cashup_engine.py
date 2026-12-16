@@ -402,6 +402,7 @@ def test_late_transaction_cannot_be_counted_twice(shop, late_evening):
     cu.include_late(shop["tid"], NEXT, "invoice", late["invoice_id"], "manager")
     with pytest.raises(cu.CashUpError, match="already counted"):
         cu.include_late(shop["tid"], NEXT, "invoice", late["invoice_id"], "manager")
+    cu.close_day(shop["tid"], NEXT, 10_000, "manager")   # open cash-ups are closed oldest first before the next opens
     cu.open_day(shop["tid"], "2026-10-29", 0, "manager")
     with pytest.raises(cu.CashUpError, match="already counted"):
         cu.include_late(shop["tid"], "2026-10-29", "invoice", late["invoice_id"], "manager")
@@ -432,10 +433,12 @@ def test_late_transaction_cannot_be_counted_into_a_closed_cash_up(shop, late_eve
 def test_a_sale_on_an_open_day_is_not_late(shop, late_evening):
     _sell(shop, "open-day-sale", "cash", "cash")          # dated DAY, which is still open
     cu.open_day(shop["tid"], DAY, 0, "manager")
-    cu.open_day(shop["tid"], NEXT, 0, "manager")
+    with pytest.raises(cu.CashUpError, match="still open"):   # a later day cannot even open while DAY is open
+        cu.open_day(shop["tid"], NEXT, 0, "manager")
     sale = _raw(shop["tid"], "SELECT id FROM invoices WHERE idempotency_key='open-day-sale'")[0][0]
-    with pytest.raises(cu.CashUpError, match="not on a closed day"):
+    with pytest.raises(cu.CashUpError):
         cu.include_late(shop["tid"], NEXT, "invoice", sale, "manager")
+    assert _raw(shop["tid"], "SELECT COUNT(*) FROM cash_up_lines")[0][0] == 0
 
 
 def test_counted_sources_are_immutable_even_in_an_open_cash_up(shop, late_evening):

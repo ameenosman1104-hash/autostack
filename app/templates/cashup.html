@@ -4,7 +4,7 @@
   <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
     <div>
       <h4 class="mb-0">Daily Cash-Up</h4>
-      <div class="text-muted small">Business date <strong>{{ today }}</strong> (shop time, Africa/Johannesburg)</div>
+      <div class="text-muted small">Business date <strong id="cashupDate">{{ today }}</strong> (shop time, Africa/Johannesburg)</div>
     </div>
     <div class="d-flex gap-2 align-items-center">
       <span class="badge fs-6 text-bg-{{ 'success' if status and status.status == 'closed' else ('warning' if status else 'secondary') }}">
@@ -13,6 +13,20 @@
       <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('cashup.history') }}">History ({{ history_count }})</a>
     </div>
   </div>
+
+  {% if pending %}
+  <div class="alert alert-warning" role="alert" id="previousOpen">
+    <strong>Still open from {{ today }}.</strong> This cash-up was not closed before midnight. The figures below are for
+    {{ today }} only. Count the cash and close it to finish that day; today's cash-up ({{ actual_today }}) can be opened after.
+    {% if also_open %}<div class="mt-1">Also still open: {{ also_open|join(', ') }}. They are closed one at a time, oldest first.</div>{% endif %}
+  </div>
+  <div class="card mb-3 border-secondary" id="todaySoFar"><div class="card-body py-2 small">
+    <strong>Today ({{ actual_today }}) so far, not part of the cash-up above:</strong>
+    sales {{ today_figures.total_sales_cents|rand }} (cash {{ today_figures.cash_sales_cents|rand }}),
+    debtor receipts in cash {{ today_figures.cash_receipts_cents|rand }}. These stay dated {{ actual_today }} and are
+    counted in that day's cash-up.
+  </div></div>
+  {% endif %}
 
   {% if not status %}
   <div class="card mb-3"><div class="card-body">
@@ -68,6 +82,7 @@
   </div>
 
   {% if status and status.status == 'open' %}
+  {% if not pending %}
   <div class="row g-3 mb-3">
     <div class="col-12 col-lg-6"><div class="card h-100"><div class="card-body">
       <h6 class="text-uppercase text-muted">Cash movements</h6>
@@ -116,13 +131,26 @@
       {% endif %}
     </div></div></div>
   </div>
+  {% elif movements %}
+  <div class="card mb-3"><div class="card-body">
+    <h6 class="text-uppercase text-muted">Cash movements on {{ today }}</h6>
+    <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+      <thead><tr><th>Type</th><th class="text-end">Amount</th><th>Reason</th><th>By</th><th>When (UTC)</th></tr></thead>
+      <tbody>{% for m in movements %}<tr>
+        <td>{{ m.kind|replace('_', ' ')|capitalize }}</td><td class="text-end">{{ m.amount_cents|rand }}</td>
+        <td>{{ m.reason }}</td><td>{{ m.actor }}</td><td class="small">{{ m.recorded_at_utc }}</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+  </div></div>
+  {% endif %}
 
   <div class="card mb-3"><div class="card-body">
-    <h6 class="text-uppercase text-muted">Count and close the day</h6>
+    <h6 class="text-uppercase text-muted">Count and close {{ 'the cash-up for ' ~ today if pending else 'the day' }}</h6>
     <div class="row g-3">
       <div class="col-12 col-md-6">
         <form method="POST" action="{{ url_for('cashup.close_day') }}" id="closeForm">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="business_date" value="{{ today }}">
           <label class="form-label small" for="countedCash">Actual cash counted (R)</label>
           <input id="countedCash" name="counted_cash" class="form-control mb-2" inputmode="decimal" placeholder="0.00" required>
           <div class="mb-2 small">Expected closing cash: <strong>{{ figures.expected_cash_cents|rand }}</strong></div>
@@ -135,7 +163,7 @@
             <input class="form-check-input" type="checkbox" name="confirm" value="yes" id="confirmClose" required>
             <label class="form-check-label" for="confirmClose">I have reviewed these figures. Closing is permanent.</label>
           </div>
-          <button class="btn btn-danger w-100" id="closeBtn" type="submit">Close today's cash-up</button>
+          <button class="btn btn-danger w-100" id="closeBtn" type="submit">{{ 'Close the cash-up for ' ~ today if pending else "Close today's cash-up" }}</button>
         </form>
       </div>
       <div class="col-12 col-md-6 small text-muted">

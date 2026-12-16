@@ -40,15 +40,26 @@ def _today():
     return shop_business_today(current_user.tenant_id)
 
 
+def _working_day(tid):
+    """The day the Cash-Up page works on: the oldest cash-up left open from an earlier day, else today.
+    Returns (that day, today, the other earlier days still open)."""
+    today = _today()
+    earlier = cu.open_before(tid, today)
+    if earlier:
+        return earlier[0]["business_date"], today, [c["business_date"] for c in earlier[1:]]
+    return today, today, []
+
+
 @cashup_bp.route("/")
 @cashup_permission
 def dashboard():
-    today = _today()
     tid = current_user.tenant_id
-    status = cu.cash_up_status(tid, today)
-    figures = cu.day_summary(tid, today)
-    return render_template("cashup.html", today=today, status=status, figures=figures,
-                           movements=cu.movements(tid, today), late=cu.late_transactions(tid),
+    day, today, also_open = _working_day(tid)
+    pending = day != today
+    return render_template("cashup.html", today=day, actual_today=today, pending=pending, also_open=also_open,
+                           status=cu.cash_up_status(tid, day), figures=cu.day_summary(tid, day),
+                           today_figures=cu.day_summary(tid, today) if pending else None,
+                           movements=cu.movements(tid, day), late=[] if pending else cu.late_transactions(tid),
                            history_count=len(cu.history(tid)), can_manage=True)
 
 
@@ -68,7 +79,10 @@ def open_day():
 @cashup_permission
 def add_movement():
     try:
-        cu.add_movement(current_user.tenant_id, _today(), request.form.get("kind", ""),
+        day, today, _ = _working_day(current_user.tenant_id)
+        if day != today:
+            raise cu.CashUpError(f"Close the cash-up for {day} before recording cash movements")
+        cu.add_movement(current_user.tenant_id, today, request.form.get("kind", ""),
                         cu.parse_money(request.form.get("amount"), "Amount"),
                         request.form.get("reason", ""), _actor())
         flash("Cash movement recorded.", "success")
@@ -81,7 +95,10 @@ def add_movement():
 @cashup_permission
 def include_late():
     try:
-        result = cu.include_late(current_user.tenant_id, _today(), request.form.get("source_type", ""),
+        day, today, _ = _working_day(current_user.tenant_id)
+        if day != today:
+            raise cu.CashUpError(f"Close the cash-up for {day} before counting late transactions")
+        result = cu.include_late(current_user.tenant_id, today, request.form.get("source_type", ""),
                                  request.form.get("source_id", ""), _actor())
         flash(f"Counted in today's cash-up. Original business date {result['business_date']} kept.", "success")
     except (cu.CashUpError, ValueError) as exc:
@@ -95,10 +112,13 @@ def close_day():
     try:
         if request.form.get("confirm") != "yes":
             raise cu.CashUpError("Review the summary and tick the confirmation before closing")
-        result = cu.close_day(current_user.tenant_id, _today(), cu.parse_money(request.form.get("counted_cash"), "Counted cash"),
+        day, _, _ = _working_day(current_user.tenant_id)
+        if request.form.get("business_date") != day:
+            raise cu.CashUpError("This page was out of date, so nothing was closed. Review the figures and try again")
+        result = cu.close_day(current_user.tenant_id, day, cu.parse_money(request.form.get("counted_cash"), "Counted cash"),
                               _actor(), notes=request.form.get("notes", "")[:500],
                               variance_explanation=request.form.get("variance_explanation", "")[:500])
-        flash(f"Cash-up closed. Variance {cu.format_rand(result['variance_cents'])}.", "success")
+        flash(f"Cash-up for {day} closed. Variance {cu.format_rand(result['variance_cents'])}.", "success")
     except cu.CashUpError as exc:
         flash(str(exc), "danger")
     return redirect(url_for("cashup.dashboard"))

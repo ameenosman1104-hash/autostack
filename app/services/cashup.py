@@ -194,6 +194,24 @@ def _snapshot(cu):
     }
 
 
+def _older_open(conn, business_date):
+    """The oldest cash-up still open from before business_date, or None."""
+    return conn.execute("SELECT * FROM cash_ups WHERE status = 'open' AND business_date < ? "
+                        "ORDER BY business_date LIMIT 1", (business_date,)).fetchone()
+
+
+def open_before(tid, business_date):
+    """Cash-ups left open from days before business_date, oldest first. Read-only."""
+    business_date = _check_date(business_date)
+    conn = get_conn(tid)
+    try:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM cash_ups WHERE status = 'open' AND business_date < ? ORDER BY business_date",
+            (business_date,)).fetchall()]
+    finally:
+        conn.close()
+
+
 def open_day(tid, business_date, opening_float_cents, actor):
     """Open a business date with its opening float. Only one cash-up can exist for a date."""
     business_date = _check_date(business_date)
@@ -206,6 +224,9 @@ def open_day(tid, business_date, opening_float_cents, actor):
         conn.execute("BEGIN IMMEDIATE")
         if _cash_up_row(conn, business_date):
             raise CashUpError(f"A cash-up for {business_date} already exists")
+        older = _older_open(conn, business_date)
+        if older:
+            raise CashUpError(f"The cash-up for {older['business_date']} is still open. Close it before opening another")
         conn.execute("""INSERT INTO cash_ups (business_date, status, opening_float_cents, opened_by, opened_at_utc)
                         VALUES (?, 'open', ?, ?, ?)""",
                      (business_date, int(opening_float_cents), str(actor).strip(), shop_time.utc_timestamp()))
@@ -298,6 +319,9 @@ def close_day(tid, business_date, counted_cash_cents, actor, notes="", variance_
         cu = _cash_up_row(conn, business_date)
         if not cu or cu["status"] != "open":
             raise CashUpError(f"There is no open cash-up for {business_date}")
+        older = _older_open(conn, business_date)
+        if older:
+            raise CashUpError(f"Close the cash-up for {older['business_date']} first. Open cash-ups are closed oldest first")
         sales = _invoice_rows(conn, business_date)
         receipts = _payment_rows(conn, business_date)
         for s in sales:
