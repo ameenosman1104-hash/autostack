@@ -25,9 +25,9 @@ def create_app():
     app = Flask(__name__)
     from .session_key import load_session_key
     app.secret_key = load_session_key()
-    # Set SESSION_COOKIE_SECURE=1 on any HTTPS deployment. Browsers will not send a secure cookie over
-    # plain HTTP, so local HTTP development must leave it off.
-    secure_cookies = _env_flag("SESSION_COOKIE_SECURE")
+    # Browsers will not send a secure cookie over plain HTTP, so local HTTP development leaves it off. Render
+    # (which sets RENDER and serves only HTTPS) turns it on by default; SESSION_COOKIE_SECURE overrides either way.
+    secure_cookies = _env_flag("SESSION_COOKIE_SECURE", default=bool(os.environ.get("RENDER", "").strip()))
     app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                       SESSION_COOKIE_SECURE=secure_cookies, REMEMBER_COOKIE_SECURE=secure_cookies)
 
