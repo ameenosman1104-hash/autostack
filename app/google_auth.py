@@ -70,7 +70,8 @@ def finish_reauth(reauth, linked, info):
     except (TypeError, ValueError):
         auth_time = 0
     if auth_time < reauth.get("started", time.time()) - 60 or auth_time > time.time() + 60:
-        flash("Google did not confirm a fresh sign-in. Please try again and sign in to Google when asked.", "danger")
+        flash("Google did not confirm a fresh sign-in, so nothing was changed. Sign out of Google in this browser, "
+              "then try again and sign in to Google when asked.", "danger")
         return redirect(url_for("account_security.account"))
     if not linked or str(linked["id"]) != str(current_user.id):
         flash("That Google account is not the one connected to your AutoStack account. Nothing was changed.", "danger")
@@ -99,8 +100,10 @@ def start():
         now = time.time()
         session["google_reauth"] = {"uid": str(current_user.id), "started": now, "expires": now + 600}
         try:
-            # max_age=0 makes Google ask the person to sign in again; the callback checks auth_time.
-            return provider().authorize_redirect(uri, prompt="select_account", max_age=0)
+            # Google returns auth_time only when asked through the claims parameter and the auth_time claim is enabled
+            # in the Google Cloud project. Without it, or with a sign-in older than this request, the callback refuses.
+            return provider().authorize_redirect(uri, prompt="select_account", max_age=0,
+                                                 claims='{"id_token":{"auth_time":{"essential":true}}}')
         except Exception:
             current_app.logger.warning("Google re-confirmation could not start")
             flash("Google is temporarily unavailable. Please try again.", "danger")

@@ -230,7 +230,9 @@ def test_a_google_user_sets_a_password_after_confirming_with_google(app, account
 
     google["sub"] = "google-sub-owner"
     page = confirm_with_google(client)
-    assert google["requests"][-1].get("max_age") == 0                # Google is asked for a fresh sign-in
+    import json
+    asked = google["requests"][-1]                                    # Google is asked for the sign-in time
+    assert json.loads(asked["claims"]) == {"id_token": {"auth_time": {"essential": True}}}
     assert "Confirmed with Google" in page and 'id="setPasswordForm"' in page
     page = client.post("/settings/account/set-password", data={"new_password": NEW, "confirm_password": NEW},
                        follow_redirects=True).get_data(as_text=True)
