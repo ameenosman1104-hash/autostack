@@ -57,12 +57,20 @@ def finish_login(user):
     stamp_session(user)
     return redirect(url_for("dashboard.index"))
 
-def finish_reauth(reauth, linked):
-    """Account & Security: the Google account must be the one connected to the signed-in AutoStack account."""
+def finish_reauth(reauth, linked, info):
+    """Account & Security: the Google account must be the one connected to the signed-in AutoStack account, in the
+    same session that asked, and Google must report a sign-in made after the confirmation started."""
     from flask_login import current_user
     if (not current_user.is_authenticated or reauth.get("uid") != str(current_user.id)
             or reauth.get("expires", 0) < time.time()):
         flash("Google confirmation expired. Please try again.", "warning")
+        return redirect(url_for("account_security.account"))
+    try:
+        auth_time = float(info.get("auth_time"))
+    except (TypeError, ValueError):
+        auth_time = 0
+    if auth_time < reauth.get("started", time.time()) - 60 or auth_time > time.time() + 60:
+        flash("Google did not confirm a fresh sign-in. Please try again and sign in to Google when asked.", "danger")
         return redirect(url_for("account_security.account"))
     if not linked or str(linked["id"]) != str(current_user.id):
         flash("That Google account is not the one connected to your AutoStack account. Nothing was changed.", "danger")
@@ -88,7 +96,15 @@ def start():
         from flask_login import current_user
         if not current_user.is_authenticated:
             return redirect(url_for("auth.login"))
-        session["google_reauth"] = {"uid": str(current_user.id), "expires": time.time() + 600}
+        now = time.time()
+        session["google_reauth"] = {"uid": str(current_user.id), "started": now, "expires": now + 600}
+        try:
+            # max_age=0 makes Google ask the person to sign in again; the callback checks auth_time.
+            return provider().authorize_redirect(uri, prompt="select_account", max_age=0)
+        except Exception:
+            current_app.logger.warning("Google re-confirmation could not start")
+            flash("Google is temporarily unavailable. Please try again.", "danger")
+            return redirect(url_for("account_security.account"))
     try:
         return provider().authorize_redirect(uri, prompt="select_account")
     except Exception:
@@ -113,7 +129,7 @@ def callback():
             conn.close()
         reauth = session.pop("google_reauth", None)
         if reauth:
-            return finish_reauth(reauth, linked)
+            return finish_reauth(reauth, linked, info)
         if linked:
             return finish_login(dict(linked))
         session["google_pending"] = {"sub":info["sub"], "email":info["email"], "expires":time.time()+600}

@@ -38,6 +38,15 @@ def init_main_db():
                 created_at TEXT DEFAULT (datetime('now'))
             );
             CREATE INDEX IF NOT EXISTS idx_password_events_tenant ON password_events(tenant_id);
+            CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+                token_hash TEXT NOT NULL UNIQUE,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                used_at    INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_tenant ON password_reset_tokens(tenant_id);
             CREATE TABLE IF NOT EXISTS local_file_pairing_tokens (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 tenant_id INTEGER NOT NULL,
@@ -112,6 +121,8 @@ def update_tenant(tid, **kwargs):
     if password_changed:
         # Recorded so that sessions and reset links from before the change stop working (no password is stored).
         conn.execute("INSERT INTO password_events (tenant_id, method) VALUES (?, 'set by administrator')", (tid,))
+        conn.execute("UPDATE password_reset_tokens SET used_at=strftime('%s','now') WHERE tenant_id=? AND used_at IS NULL",
+                     (tid,))
     conn.commit()
     conn.close()
 

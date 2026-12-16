@@ -15,7 +15,7 @@
       </div>
       <div class="mb-3">
         <label class="form-label fw-semibold">New Password <span class="text-muted small">(leave blank to keep current)</span></label>
-        <input type="password" name="password" class="form-control">
+        <input type="password" name="password" class="form-control" minlength="10" maxlength="128" autocomplete="new-password">
       </div>
       <div class="mb-3 form-check">
         <input type="checkbox" class="form-check-input" name="is_active" id="isActive" {{ 'checked' if tenant.is_active }}>

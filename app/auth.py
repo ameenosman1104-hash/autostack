@@ -75,8 +75,10 @@ def register():
         if password != confirm:
             flash("Passwords do not match.", "danger")
             return render_template("register.html")
-        if len(password) < 6:
-            flash("Password must be at least 6 characters.", "danger")
+        from .account_security import password_problem
+        problem = password_problem(password, confirm, {"username": username, "email": email, "business_name": biz})
+        if problem:
+            flash(problem, "danger")
             return render_template("register.html")
 
         from .main_db import create_tenant

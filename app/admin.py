@@ -38,6 +38,11 @@ def new_tenant():
         if not biz or not user or not pwd:
             flash("Business name, username, and password are required.", "danger")
             return render_template("admin/new_tenant.html")
+        from .account_security import password_problem
+        problem = password_problem(pwd, pwd, {"username": user, "email": email, "business_name": biz})
+        if problem:
+            flash(problem, "danger")
+            return render_template("admin/new_tenant.html")
         tid, err = create_tenant(biz, user, email, pwd)
         if err:
             flash(err, "danger")
@@ -64,6 +69,11 @@ def edit_tenant(tid):
         }
         pwd = request.form.get("password", "").strip()
         if pwd:
+            from .account_security import password_problem
+            problem = password_problem(pwd, pwd, dict(tenant, email=kwargs["email"], business_name=kwargs["business_name"]))
+            if problem:
+                flash(f"Password not changed: {problem}", "danger")
+                return render_template("admin/edit_tenant.html", tenant=tenant)
             kwargs["password"] = pwd
         update_tenant(tid, **kwargs)
         flash("Tenant updated.", "success")
