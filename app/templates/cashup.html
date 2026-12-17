@@ -88,14 +88,26 @@
       <h6 class="text-uppercase text-muted">Cash movements</h6>
       <form method="POST" action="{{ url_for('cashup.add_movement') }}" class="row g-2">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <div class="col-6"><select name="kind" class="form-select" aria-label="Movement type" required>
+        <div class="col-12 col-sm-6"><label class="form-label small" for="movementKind">Type</label>
+          <select name="kind" id="movementKind" class="form-select" required>
           <option value="cash_added">Cash added to till</option>
           <option value="cash_removed">Cash removed from till</option>
           <option value="expense">Cash expense</option>
           <option value="paid_out">Cash paid out</option>
         </select></div>
-        <div class="col-6"><input name="amount" class="form-control" inputmode="decimal" placeholder="Amount (R)" required aria-label="Amount"></div>
-        <div class="col-12"><input name="reason" class="form-control" maxlength="200" placeholder="Reason (required)" required aria-label="Reason"></div>
+        <div class="col-12 col-sm-6"><label class="form-label small" for="movementAmount">Amount (R)</label>
+          <input name="amount" id="movementAmount" class="form-control" inputmode="decimal" placeholder="0.00" required></div>
+        <div class="col-12"><label class="form-label small" for="reasonChoice">Reason</label>
+          <select name="reason_choice" id="reasonChoice" class="form-select" required
+                  data-reasons='{{ movement_reasons|tojson }}'>
+            <option value="" selected>Choose a reason</option>
+            {% for r in movement_reasons['cash_added'] %}<option value="{{ r }}">{{ r }}</option>{% endfor %}
+          </select></div>
+        <div class="col-12" id="reasonOtherBox" hidden><label class="form-label small" for="reasonOther">Explain the reason</label>
+          <input name="reason_other" id="reasonOther" class="form-control" maxlength="180" placeholder="What was the cash for?"></div>
+        <div class="col-12" id="refundWarning" hidden><div class="alert alert-warning small mb-0" role="alert">
+          Only record cash you handed back to a customer by hand. If the refund was already done in POS, do not record it
+          here, or it will be counted twice.</div></div>
         <div class="col-12 d-grid"><button class="btn btn-outline-primary">Record movement</button></div>
       </form>
       {% if movements %}
@@ -178,6 +190,34 @@
 </div>
 
 <script>
+// Movement reasons: the list follows the chosen type and resets when the type changes. The server checks the reason too.
+(function () {
+  var kind = document.getElementById('movementKind');
+  var choice = document.getElementById('reasonChoice');
+  if (!kind || !choice) return;
+  var reasons = JSON.parse(choice.getAttribute('data-reasons'));
+  var otherBox = document.getElementById('reasonOtherBox');
+  var other = document.getElementById('reasonOther');
+  var warning = document.getElementById('refundWarning');
+  function update() {
+    var isOther = choice.value === 'Other';
+    otherBox.hidden = !isOther; other.required = isOther;
+    if (!isOther) other.value = '';
+    warning.hidden = choice.value !== 'Customer refund';
+  }
+  function fill() {
+    choice.innerHTML = '';
+    var blank = document.createElement('option');
+    blank.value = ''; blank.textContent = 'Choose a reason'; choice.appendChild(blank);
+    (reasons[kind.value] || []).forEach(function (r) {
+      var o = document.createElement('option'); o.value = r; o.textContent = r; choice.appendChild(o);
+    });
+    choice.value = ''; update();
+  }
+  kind.addEventListener('change', fill);
+  choice.addEventListener('change', update);
+  fill();
+})();
 // Display only: the server recalculates and checks every amount when the form is submitted.
 // Amounts are compared in integer cents, parsed from the text, never from a binary float.
 (function () {

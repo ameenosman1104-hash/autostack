@@ -186,7 +186,8 @@ def test_cash_up_operations_do_not_alter_sales_stock_or_debtor_balances(client, 
     before = snapshot()
     _login(client, shop["admin"])
     client.post("/cashup/open", data={"csrf_token": _token(client), "opening_float": "10"})
-    client.post("/cashup/movement", data={"csrf_token": _token(client), "kind": "expense", "amount": "5", "reason": "Tea"})
+    client.post("/cashup/movement", data={"csrf_token": _token(client), "kind": "expense", "amount": "5",
+                                          "reason_choice": "Other", "reason_other": "Tea"})
     client.post("/cashup/late/include", data={"csrf_token": _token(client), "source_type": "invoice",
                                               "source_id": str(late["invoice_id"])})
     client.post("/cashup/late/include", data={"csrf_token": _token(client), "source_type": "payment",

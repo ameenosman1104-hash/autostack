@@ -71,11 +71,13 @@ def test_admin_opens_counts_and_closes_the_day_once(live):
         assert "Open" in page.text_content("body")
 
         page.fill('input[name="amount"]', "12.50")
-        page.fill('input[name="reason"]', "Tea for the team")
         page.select_option('select[name="kind"]', "expense")
+        page.select_option('#reasonChoice', "Other")
+        assert page.is_visible("#reasonOther")
+        page.fill("#reasonOther", "Tea for the team")
         page.click("text=Record movement")
         page.wait_for_load_state()
-        assert "Tea for the team" in page.text_content("body")
+        assert "Other: Tea for the team" in page.text_content("body")
 
         page.fill("#countedCash", "580.00")
         page.dispatch_event("#countedCash", "input")

@@ -20,6 +20,31 @@ from ..tenant_db import get_conn
 from . import shop_time
 
 MOVEMENT_KINDS = ("cash_added", "cash_removed", "expense", "paid_out")
+# The reasons offered for each movement type. Existing movements keep whatever reason they were saved with.
+OTHER_REASON = "Other"
+MOVEMENT_REASONS = {
+    "cash_added": ("Extra change", "Owner added money", "Additional float", OTHER_REASON),
+    "cash_removed": ("Bank deposit", "Cash moved to safe", "Owner withdrawal", OTHER_REASON),
+    "expense": ("Cleaning supplies", "Fuel", "Electricity", "Stationery", "Shop maintenance", OTHER_REASON),
+    "paid_out": ("Supplier payment", "Staff wages", "Customer refund", OTHER_REASON),
+}
+
+
+def movement_reason(kind, choice, other=""):
+    """The reason to save for a new movement: one of the reasons for its type, or "Other: <explanation>"."""
+    choice = str(choice or "").strip()
+    if kind not in MOVEMENT_REASONS:
+        raise CashUpError("Unknown cash movement type")
+    if not choice:
+        raise CashUpError("Choose a reason for the cash movement")
+    if choice not in MOVEMENT_REASONS[kind]:
+        raise CashUpError("Choose one of the reasons listed for this type of cash movement")
+    if choice == OTHER_REASON:
+        other = " ".join(str(other or "").split())
+        if len(other) < 3:
+            raise CashUpError("Explain the reason when you choose Other")
+        return f"{OTHER_REASON}: {other[:180]}"
+    return choice
 SALE_CATEGORY = {"cash": "cash_sale", "card": "card_sale", "eft": "eft_sale", "credit": "credit_sale"}
 RECEIPT_CATEGORY = {"cash": "cash_receipt", "card": "card_receipt", "bank_transfer": "eft_receipt"}
 OTHER_RECEIPT = "other_receipt"

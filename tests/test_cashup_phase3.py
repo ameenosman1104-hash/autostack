@@ -272,9 +272,11 @@ def test_full_day_through_the_routes(client, shop, clock):
     token = _form_token(client)
     client.post("/cashup/open", data={"csrf_token": token, "opening_float": "500.00"})
     assert cu.cash_up_status(admin_tid, DAY)["status"] == "open"
-    client.post("/cashup/movement", data={"csrf_token": token, "kind": "expense", "amount": "12.50", "reason": "Tea"})
+    client.post("/cashup/movement", data={"csrf_token": token, "kind": "expense", "amount": "12.50",
+                                       "reason_choice": "Other", "reason_other": "Tea"})
     assert cu.movements(admin_tid, DAY)[0]["amount_cents"] == 1250
-    client.post("/cashup/movement", data={"csrf_token": token, "kind": "expense", "amount": "abc", "reason": "Bad"})
+    client.post("/cashup/movement", data={"csrf_token": token, "kind": "expense", "amount": "abc",
+                                       "reason_choice": "Fuel"})
     assert len(cu.movements(admin_tid, DAY)) == 1, "invalid amounts are refused"
     bad_close = client.post("/cashup/close", data={"csrf_token": token, "business_date": DAY, "counted_cash": "1.00"},
                             follow_redirects=True)

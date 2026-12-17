@@ -60,7 +60,7 @@ def dashboard():
                            status=cu.cash_up_status(tid, day), figures=cu.day_summary(tid, day),
                            today_figures=cu.day_summary(tid, today) if pending else None,
                            movements=cu.movements(tid, day), late=[] if pending else cu.late_transactions(tid),
-                           history_count=len(cu.history(tid)), can_manage=True)
+                           history_count=len(cu.history(tid)), can_manage=True, movement_reasons=cu.MOVEMENT_REASONS)
 
 
 @cashup_bp.route("/open", methods=["POST"])
@@ -82,9 +82,10 @@ def add_movement():
         day, today, _ = _working_day(current_user.tenant_id)
         if day != today:
             raise cu.CashUpError(f"Close the cash-up for {day} before recording cash movements")
-        cu.add_movement(current_user.tenant_id, today, request.form.get("kind", ""),
-                        cu.parse_money(request.form.get("amount"), "Amount"),
-                        request.form.get("reason", ""), _actor())
+        kind = request.form.get("kind", "")
+        reason = cu.movement_reason(kind, request.form.get("reason_choice"), request.form.get("reason_other"))
+        cu.add_movement(current_user.tenant_id, today, kind, cu.parse_money(request.form.get("amount"), "Amount"),
+                        reason, _actor())
         flash("Cash movement recorded.", "success")
     except cu.CashUpError as exc:
         flash(str(exc), "danger")
