@@ -372,7 +372,11 @@ def test_reports_separate_gross_sales_discounts_and_bad_debts(shop, client):
     page = client.get("/reports/").get_data(as_text=True)          # the shop has stock (the POS sale's tyre)
     report = page.split('id="waiverReport"')[1]
     assert 'data-figure="pos-discounts">-R 40.00' in report and 'data-figure="bad-debt-month">R 60.00' in report
-    assert 'data-figure="discount-month">R 65.00' in report and "no VAT" in report
+    assert 'data-figure="discount-month">R 65.00' in report and "No VAT is worked out here" in report
+    for label in ("Sales &amp; Debt Discounts", "Total POS sales this month", "Discounts given on POS debts this month",
+                  "Sales after discounts", "Debt adjustments", "Discounts given on debts",
+                  "Debts written off (money not expected to be recovered)", "not taken\n      off your sales"):
+        assert label in report, label
 
 
 # ── Migration ─────────────────────────────────────────────────────────────

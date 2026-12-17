@@ -32,24 +32,24 @@
 
 <!-- Debt waivers: forgiven amounts kept apart from sales and from money received. No VAT is calculated here. -->
 <div class="card mb-4" id="waiverReport">
-  <div class="card-header"><i class="bi bi-hand-thumbs-up me-2"></i>Debt waivers ({{ waivers.month }})</div>
+  <div class="card-header"><i class="bi bi-hand-thumbs-up me-2"></i>Sales &amp; Debt Discounts ({{ waivers.month }})</div>
   <div class="card-body">
     <table class="table table-sm mb-2">
       <tbody>
-        <tr><td>POS sales this month (gross)</td><td class="text-end" data-figure="pos-gross">R {{ "%.2f"|format(waivers.pos_sales_month) }}</td></tr>
-        <tr><td>Less voluntary discounts waived on POS debts this month</td><td class="text-end" data-figure="pos-discounts">-R {{ "%.2f"|format(waivers.pos_discount_month) }}</td></tr>
-        <tr class="fw-semibold"><td>POS sales after voluntary discounts</td><td class="text-end" data-figure="pos-net">R {{ "%.2f"|format(waivers.pos_sales_after_discounts_month) }}</td></tr>
+        <tr><td>Total POS sales this month</td><td class="text-end" data-figure="pos-gross">R {{ "%.2f"|format(waivers.pos_sales_month) }}</td></tr>
+        <tr><td>Discounts given on POS debts this month</td><td class="text-end" data-figure="pos-discounts">-R {{ "%.2f"|format(waivers.pos_discount_month) }}</td></tr>
+        <tr class="fw-semibold"><td>Sales after discounts</td><td class="text-end" data-figure="pos-net">R {{ "%.2f"|format(waivers.pos_sales_after_discounts_month) }}</td></tr>
       </tbody>
     </table>
     <table class="table table-sm mb-2">
-      <thead><tr><th>Waived amounts</th><th class="text-end">This month</th><th class="text-end">All time</th><th class="text-end">Count</th></tr></thead>
+      <thead><tr><th>Debt adjustments</th><th class="text-end">This month</th><th class="text-end">All time</th><th class="text-end">Count</th></tr></thead>
       <tbody>
-        <tr><td>Voluntary discounts (all debts)</td><td class="text-end" data-figure="discount-month">R {{ "%.2f"|format(waivers.discount.month) }}</td><td class="text-end">R {{ "%.2f"|format(waivers.discount.all) }}</td><td class="text-end">{{ waivers.discount.count }}</td></tr>
-        <tr><td>Bad debts written off (an expense, not a sales reduction)</td><td class="text-end" data-figure="bad-debt-month">R {{ "%.2f"|format(waivers.bad_debt.month) }}</td><td class="text-end">R {{ "%.2f"|format(waivers.bad_debt.all) }}</td><td class="text-end">{{ waivers.bad_debt.count }}</td></tr>
+        <tr><td>Discounts given on debts</td><td class="text-end" data-figure="discount-month">R {{ "%.2f"|format(waivers.discount.month) }}</td><td class="text-end">R {{ "%.2f"|format(waivers.discount.all) }}</td><td class="text-end">{{ waivers.discount.count }}</td></tr>
+        <tr><td>Debts written off (money not expected to be recovered)</td><td class="text-end" data-figure="bad-debt-month">R {{ "%.2f"|format(waivers.bad_debt.month) }}</td><td class="text-end">R {{ "%.2f"|format(waivers.bad_debt.all) }}</td><td class="text-end">{{ waivers.bad_debt.count }}</td></tr>
       </tbody>
     </table>
-    <p class="small text-muted mb-0">Waived amounts were never received and are not in the cash-up. Amounts are shown as recorded; no VAT
-      is calculated. Check any VAT adjustment (credit note or bad-debt relief) with your accountant.</p>
+    <p class="small text-muted mb-0">This money was never paid to you, so it is not in your cash-up. Written-off debts are not taken
+      off your sales. No VAT is worked out here: ask your accountant about any VAT adjustment (credit note or bad-debt relief).</p>
   </div>
 </div>
 
