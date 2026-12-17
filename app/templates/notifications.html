@@ -1,32 +1,55 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="page-title"><i class="bi bi-bell me-2"></i>Notification Log</div>
+<p class="text-muted small" id="logExplainer">
+  <strong>Accepted</strong> means Gmail, the email server or CallMeBot took the message. They do not tell AutoStack
+  whether it was delivered, so check with the person if it matters. <strong>Not sure</strong> means the connection
+  broke while sending: it may have gone, so it is not sent again automatically. Times are South African time.
+</p>
+{% set channel_names = {'email': 'Email', 'whatsapp': 'WhatsApp', 'whatsapp_link': 'WhatsApp (by hand)', 'sms': 'SMS'} %}
+{% set source_names = {'manual': 'Manual', 'automatic': 'Automatic', 'test': 'Test', 'batch': 'Manual (batch)'} %}
+{% set outcomes = {'accepted': ('Accepted', 'badge-ok'), 'failed': ('Failed', 'badge-out'),
+                   'uncertain': ('Not sure', 'bg-warning text-dark'), 'opened': ('Opened, not confirmed', 'bg-secondary')} %}
 <div class="card">
   <div class="card-body p-0">
-    <table class="table table-hover mb-0">
+    <div class="table-responsive">
+    <table class="table table-hover mb-0 notification-log" id="notificationLog">
       <thead>
-        <tr><th>Date / Time</th><th>Type</th><th>Recipient</th><th>Status</th></tr>
+        <tr><th>Date / Time</th><th>Type</th><th>Recipient</th><th>Channel</th><th>Source</th><th>Status</th></tr>
       </thead>
       <tbody>
         {% for log in logs %}
-        <tr>
-          <td class="small text-muted">{{ log.created_at }}</td>
-          <td class="small">{{ log.notification_type }}</td>
-          <td class="small">{{ log.recipient }}</td>
-          <td>
-            {% if 'SUCCESS' in log.status %}
-              <span class="badge badge-ok px-2">Success</span>
-            {% else %}
-              <span class="badge badge-out px-2" title="{{ log.status }}">Failed</span>
+        {% set badge = outcomes.get(log.outcome, (log.status or 'Unknown', 'bg-secondary')) %}
+        <tr data-outcome="{{ log.outcome or '' }}">
+          <td class="small text-muted" data-label="Date / Time">{{ log.shown_at }}</td>
+          <td class="small" data-label="Type">{{ log.notification_type }}</td>
+          <td class="small text-break" data-label="Recipient">{{ log.recipient or 'Not recorded' }}</td>
+          <td class="small" data-label="Channel">{{ channel_names.get(log.channel, log.channel or '—') }}{% if log.provider %}<div class="text-muted">{{ log.provider }}</div>{% endif %}</td>
+          <td class="small" data-label="Source">{{ source_names.get(log.source, log.source) }}</td>
+          <td data-label="Status">
+            <span class="badge px-2 {{ badge[1] }}">{{ badge[0] }}</span>
+            {% if log.outcome in ('failed', 'uncertain', 'opened') and log.detail %}
+            <div class="small log-reason mt-1">{{ log.detail }}</div>
             {% endif %}
           </td>
         </tr>
         {% endfor %}
         {% if not logs %}
-        <tr><td colspan="4" class="text-center text-muted py-4">No notifications sent yet.</td></tr>
+        <tr><td colspan="6" class="text-center text-muted py-4">No notifications sent yet.</td></tr>
         {% endif %}
       </tbody>
     </table>
+    </div>
   </div>
 </div>
+<style>
+.notification-log .log-reason {color: var(--text-secondary, #94a3b8); max-width: 28rem; white-space: normal}
+@media (max-width: 767.98px) {
+  .notification-log thead {display: none}
+  .notification-log tr {display: block; padding: .6rem .75rem; border-bottom: 1px solid var(--border-color, #334155)}
+  .notification-log td {display: flex; gap: .75rem; border: 0; padding: .15rem 0}
+  .notification-log td::before {content: attr(data-label); flex: 0 0 6.5rem; font-weight: 600; color: var(--text-secondary, #94a3b8)}
+  .notification-log td > * {min-width: 0}
+}
+</style>
 {% endblock %}

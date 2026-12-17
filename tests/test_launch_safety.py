@@ -6,7 +6,7 @@ from unittest.mock import patch
 from pathlib import Path
 import re
 import functools
-from datetime import date as _real_date
+from datetime import date as _real_date, datetime
 
 
 def _frozen_date(day):
@@ -25,7 +25,9 @@ def at_date(day):
     def wrap(test):
         @functools.wraps(test)
         def inner(self, *args, **kwargs):
-            with patch("app.tenant_db.date", _frozen_date(day)):
+            noon = datetime.fromisoformat(day + "T10:00:00+00:00")       # reminders use the shop's clock
+            with patch("app.tenant_db.date", _frozen_date(day)), \
+                    patch("app.services.shop_time.utc_now", lambda: noon):
                 return test(self, *args, **kwargs)
         return inner
     return wrap

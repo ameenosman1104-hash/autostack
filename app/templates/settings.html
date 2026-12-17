@@ -10,7 +10,7 @@
   </div>
 </div>
 
-<form method="POST" style="max-width:640px;">
+<form method="POST" style="max-width:640px;" id="settingsForm">
 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
   <!-- General -->
@@ -24,30 +24,40 @@
     </div>
   </div>
 
-  <!-- Notification Method selector -->
+  <!-- ═══════════════ Business Notifications ═══════════════ -->
+  <h2 class="settings-section-title" id="businessNotifications"><i class="bi bi-bell me-2"></i>Business Notifications</h2>
+  <p class="text-muted small mb-3">Alerts about your shop: stock, debtors, sales and purchase orders. They go only to the
+    email addresses and WhatsApp number saved here, never to customers. Every Send Alert option uses these details.</p>
+
   <div class="card mb-3">
-    <div class="card-header"><i class="bi bi-bell me-2"></i>Notification Method</div>
+    <div class="card-header"><i class="bi bi-send me-2"></i>How to send business alerts</div>
     <div class="card-body">
-      <label class="form-label fw-semibold">How should alerts be sent?</label>
+      <label class="form-label fw-semibold" for="notifMethod">Send alerts by</label>
       <select name="notification_method" id="notifMethod" class="form-select mb-0">
         <option value="email"      {% if s.get('notification_method','email')=='email'      %}selected{% endif %}>Email only</option>
-        <option value="callmebot"  {% if s.get('notification_method')=='callmebot'          %}selected{% endif %}>WhatsApp only (via CallMeBot)</option>
-        <option value="both"       {% if s.get('notification_method')=='both'               %}selected{% endif %}>Both Email &amp; WhatsApp</option>
+        <option value="callmebot"  {% if s.get('notification_method')=='callmebot'          %}selected{% endif %}>WhatsApp only</option>
+        <option value="both"       {% if s.get('notification_method')=='both'               %}selected{% endif %}>Email and WhatsApp</option>
       </select>
     </div>
   </div>
 
-  <!-- Email Settings -->
+  <!-- Email -->
   <div class="card mb-3 method-section" id="sec-email">
-    <div class="card-header"><i class="bi bi-envelope me-2"></i>Email Settings</div>
+    <div class="card-header"><i class="bi bi-envelope me-2"></i>Email</div>
     <div class="card-body">
-      <!-- Gmail OAuth Section (Recommended) -->
+      <div class="mb-4">
+        <label class="form-label fw-semibold" for="alertEmails">Main alert email <span class="text-muted fw-normal">(you can add more, separated by commas)</span></label>
+        <input type="text" name="email_recipients" id="alertEmails" class="form-control" value="{{ s.get('email_recipients','') }}" placeholder="owner@email.com, manager@email.com" inputmode="email" autocomplete="off">
+        <div class="form-text">Business alerts are sent to these addresses.</div>
+      </div>
+
+      <div class="fw-semibold mb-2">Send from</div>
       {% if gmail_oauth_enabled %}
-      <div class="mb-4 p-3" style="background:var(--bg-secondary); border-radius:8px; border-left:4px solid var(--accent-primary);">
-        <div class="d-flex justify-content-between align-items-center mb-3">
+      <div class="mb-3 p-3" style="background:var(--bg-secondary); border-radius:8px; border-left:4px solid var(--accent-primary);">
+        <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-2">
           <div>
-            <label class="form-label fw-semibold mb-0">Gmail Connection <span class="badge bg-success ms-2">Recommended</span></label>
-            <div class="form-text mt-1">Secure, simple setup. Send reminders via Gmail API (no App Password needed)</div>
+            <span class="fw-semibold">Gmail</span> <span class="badge bg-success ms-1">Recommended</span>
+            <div class="form-text mt-1">When Gmail is connected, all business alerts and debtor emails are sent from it. No App Password needed.</div>
           </div>
           <div id="gmailStatusBadge"></div>
         </div>
@@ -55,12 +65,11 @@
       </div>
       {% endif %}
 
-      <!-- SMTP Settings (Advanced/Optional) -->
       <div class="mb-3">
         <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#smtpSettings" aria-expanded="false" aria-controls="smtpSettings" id="smtpToggle">
-          <i class="bi bi-chevron-right me-1"></i>Advanced: SMTP Settings (Optional)
+          <i class="bi bi-chevron-right me-1"></i>Other email account (SMTP)
         </button>
-        <div class="form-text mt-2">Use traditional SMTP with Gmail App Password instead of Gmail OAuth</div>
+        <div class="form-text mt-2">Used only when Gmail is not connected.</div>
       </div>
 
       <div class="collapse" id="smtpSettings">
@@ -71,7 +80,7 @@
         </div>
         <div class="col-4">
           <label class="form-label fw-semibold">SMTP Port</label>
-          <input type="text" name="email_smtp_port" class="form-control" value="{{ s.get('email_smtp_port','587') }}" placeholder="587">
+          <input type="text" name="email_smtp_port" class="form-control" value="{{ s.get('email_smtp_port','587') }}" placeholder="587" inputmode="numeric">
         </div>
       </div>
       <div class="mb-3">
@@ -87,7 +96,7 @@
         </div>
         <div class="form-text">
           <strong>Generate a 16-character App Password:</strong><br>
-          1. Go to <a href="https://myaccount.google.com/security" target="_blank">Google Account Security</a><br>
+          1. Go to <a href="https://myaccount.google.com/security" target="_blank" rel="noopener">Google Account Security</a><br>
           2. Enable 2-Step Verification (if not enabled)<br>
           3. Go back to Security → App passwords<br>
           4. Select "Mail" and "Windows Computer"<br>
@@ -97,27 +106,22 @@
       </div>
       <div class="mb-3">
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="testEmailConnection()">
-          <i class="bi bi-arrow-repeat me-1"></i>Test Email Connection
+          <i class="bi bi-arrow-repeat me-1"></i>Check sign-in (sends nothing)
         </button>
-        <span id="testResult" style="margin-left: 10px;"></span>
+        <span id="testResult" class="d-block d-sm-inline mt-2 mt-sm-0 ms-sm-2"></span>
       </div>
       </div><!-- End SMTP Settings collapse -->
-
-      <div class="mb-3">
-        <label class="form-label fw-semibold">Alert Recipients <span class="text-muted fw-normal">(comma separated)</span></label>
-        <input type="text" name="email_recipients" class="form-control" value="{{ s.get('email_recipients','') }}" placeholder="owner@email.com, manager@email.com">
-      </div>
     </div>
   </div>
 
-  <!-- WhatsApp Settings -->
+  <!-- WhatsApp -->
   <div class="card mb-3 method-section" id="sec-whatsapp">
-    <div class="card-header"><i class="bi bi-whatsapp me-2"></i>WhatsApp Settings <span class="badge bg-secondary ms-1" style="font-size:.7rem;">via CallMeBot</span></div>
+    <div class="card-header"><i class="bi bi-whatsapp me-2"></i>WhatsApp <span class="badge bg-secondary ms-1" style="font-size:.7rem;">via CallMeBot</span></div>
     <div class="card-body">
       <div class="mb-3">
-        <label class="form-label fw-semibold">Your WhatsApp Number</label>
-        <input type="text" name="whatsapp_number" class="form-control" value="{{ s.get('whatsapp_number','') }}" placeholder="+27612345678">
-        <div class="form-text">Include your country code (e.g. +27 for South Africa).</div>
+        <label class="form-label fw-semibold" for="shopWhatsapp">Shop WhatsApp number</label>
+        <input type="text" name="whatsapp_number" id="shopWhatsapp" class="form-control" value="{{ s.get('whatsapp_number','') }}" placeholder="+27612345678" inputmode="tel" autocomplete="off">
+        <div class="form-text">One number for all business alerts. Include your country code (e.g. +27 for South Africa).</div>
       </div>
       <div class="mb-0">
         <label class="form-label fw-semibold">CallMeBot API Key</label>
@@ -128,35 +132,62 @@
           <label class="form-check-label" for="clearCallmebotKey">Clear saved API key</label>
         </div>
         <div class="form-text">
-          Get your free API key at <a href="https://www.callmebot.com/blog/free-api-whatsapp-messages/" target="_blank">callmebot.com →</a>
+          Get your free API key at <a href="https://www.callmebot.com/blog/free-api-whatsapp-messages/" target="_blank" rel="noopener">callmebot.com →</a>
           Send <code>I allow callmebot to send me messages</code> to <strong>+34 644 52 74 48</strong> on WhatsApp first.
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Message Templates -->
-  <div class="card mb-3">
-    <div class="card-header"><i class="bi bi-chat-left-text me-2"></i>Message Templates</div>
+  <!-- Test messages -->
+  <div class="card mb-3" id="testMessages">
+    <div class="card-header"><i class="bi bi-check2-circle me-2"></i>Test messages</div>
     <div class="card-body">
-      <div class="mb-3">
-        <label class="form-label fw-semibold">Low Stock Alert Message</label>
-        <textarea name="notification_message" class="form-control" rows="3" placeholder="Low stock alert: {product_list}">{{ s.get('notification_message','') }}</textarea>
-        <div class="form-text">Use <code>{product_list}</code> to insert the list of low-stock products.</div>
-      </div>
-      <div class="mb-0">
-        <label class="form-label fw-semibold">Debt Reminder Template</label>
-        <textarea name="debt_reminder_template" class="form-control" rows="4" placeholder="Hi {name}, you have an outstanding balance of R{amount}...">{{ s.get('debt_reminder_template','') }}</textarea>
-        <div class="form-text">
-          Available placeholders: <code>{name}</code> <code>{amount}</code> <code>{date}</code> <code>{products_line}</code>
+      <p class="small text-muted mb-3">Sends a short test to your own saved details only, using what is saved now. Save your changes first.</p>
+      {% for ch, info in [('email', test_channels.email), ('whatsapp', test_channels.whatsapp)] %}
+      <div class="test-row mb-3" data-test-channel="{{ ch }}">
+        <div class="d-flex flex-wrap align-items-center gap-2">
+          <button type="button" class="btn btn-sm btn-outline-primary test-send" data-channel="{{ ch }}" {% if info.problem %}disabled{% endif %}>
+            <i class="bi bi-{{ 'envelope' if ch == 'email' else 'whatsapp' }} me-1"></i>Send test {{ 'email' if ch == 'email' else 'WhatsApp' }}
+          </button>
+          <span class="small text-muted test-to">{% if info.recipients %}To: {{ info.recipients|join(', ') }} · via {{ info.provider }}{% endif %}</span>
         </div>
+        {% if info.problem %}<div class="small text-danger mt-1 test-problem">{{ info.problem }}</div>{% endif %}
+        <div class="small mt-1 test-result" role="status"></div>
       </div>
+      {% endfor %}
     </div>
   </div>
 
-  <!-- Debtor Reminders -->
+  <!-- Alert messages -->
+  <div class="card mb-3" id="alertMessages">
+    <div class="card-header"><i class="bi bi-chat-left-text me-2"></i>Alert messages</div>
+    <div class="card-body">
+      <p class="small text-muted">Change the wording of each alert. AutoStack fills in the figures where you put these words in curly brackets:</p>
+      <ul class="small text-muted mb-3 placeholder-list">
+        {% for code, meaning in placeholders.items() %}<li><code>{{ code }}</code> {{ meaning }}</li>{% endfor %}
+      </ul>
+      <p class="small text-muted">"All applicable alerts" puts the messages below together.</p>
+      {% for t in alert_templates %}
+      <div class="mb-3 alert-template" data-kind="{{ t.kind }}">
+        <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+          <label class="form-label fw-semibold mb-1" for="tpl-{{ t.kind }}">{{ t.label }}</label>
+          <button type="button" class="btn btn-link btn-sm p-0 tpl-reset" data-target="tpl-{{ t.kind }}" data-default="{{ t.default }}">Use the standard wording</button>
+        </div>
+        <textarea name="{{ t.field }}" id="tpl-{{ t.kind }}" class="form-control font-monospace small" rows="4" maxlength="1000">{{ t.text }}</textarea>
+        <div class="form-text">Must include {% for r in t.required %}<code>{{ r }}</code>{% if not loop.last %} and {% endif %}{% endfor %}.</div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <!-- ═══════════════ Debtor Reminders ═══════════════ -->
+  <h2 class="settings-section-title" id="debtorReminders"><i class="bi bi-person-lines-fill me-2"></i>Debtor Reminders</h2>
+  <p class="text-muted small mb-3">Payment reminders to one customer at a time. Each reminder uses that customer's own
+    email address or phone number from their debt, not the business alert details above.</p>
+
   <div class="card mb-3">
-    <div class="card-header"><i class="bi bi-clock-history me-2"></i>Debtor Reminders</div>
+    <div class="card-header"><i class="bi bi-clock-history me-2"></i>Reminder schedule</div>
     <div class="card-body">
       <div class="mb-3">
         <label class="form-label fw-semibold">Default Reminder Period</label>
@@ -176,17 +207,42 @@
     </div>
   </div>
 
+  <div class="card mb-3">
+    <div class="card-header"><i class="bi bi-chat-square-text me-2"></i>Reminder message</div>
+    <div class="card-body">
+      <label class="form-label fw-semibold" for="debtReminderTemplate">Debt Reminder Template</label>
+      <textarea name="debt_reminder_template" id="debtReminderTemplate" class="form-control" rows="5" placeholder="Hi {name}, you have an outstanding balance of {amount}...">{{ s.get('debt_reminder_template','') }}</textarea>
+      <div class="form-text">
+        Available placeholders: <code>{name}</code> <code>{amount}</code> <code>{date}</code> <code>{products_line}</code>.
+        <code>{amount}</code> is what is still owed after payments and discounts. Leave blank for the standard wording.
+      </div>
+      <div class="small text-muted mt-2">You see a preview before each reminder is sent. For customers who use WhatsApp,
+        choose <strong>Open in WhatsApp</strong> in the preview to send it yourself from your phone.</div>
+    </div>
+  </div>
+
   <button type="submit" class="btn btn-primary px-5">Save Settings</button>
 </form>
+<form method="POST" action="/settings/gmail-oauth/disconnect" id="gmailDisconnectForm" hidden>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+</form>
+<style>
+.settings-section-title {font-size:1.15rem;font-weight:700;margin:1.75rem 0 .35rem;padding-top:.75rem;border-top:1px solid var(--border-color, #334155)}
+.placeholder-list {padding-left:1.1rem}
+#settingsForm textarea {min-height:5.5rem}
+@media (max-width: 575.98px) { #settingsForm {max-width:100%} .test-row .btn {width:100%} }
+</style>
 
 <script>
 // Form submission validation
-document.querySelector('form').addEventListener('submit', function(e) {
+document.getElementById('settingsForm').addEventListener('submit', function(e) {
   const smtpSettings = document.getElementById('smtpSettings');
   const emailSender = document.getElementById('emailSender');
+  const usesEmail = ['email', 'both'].includes(document.getElementById('notifMethod').value);
 
-  // If SMTP section is visible and email_sender is empty, require it
-  if (smtpSettings && !smtpSettings.classList.contains('d-none') && !emailSender.value.trim()) {
+  // Email alerts need a way to send: connected Gmail (SMTP area hidden) or a sender address
+  if (usesEmail && smtpSettings && !smtpSettings.classList.contains('d-none') && !emailSender.value.trim()
+      && document.getElementById('alertEmails').value.trim()) {
     e.preventDefault();
     alert('Please enter a sender email address in SMTP settings, or connect Gmail to send without SMTP.');
     emailSender.focus();
@@ -253,14 +309,11 @@ window.testEmailConnection = function() {
         statusBadge.innerHTML = '<span class="badge bg-success">Connected</span>';
         statusArea.innerHTML = `
           <div class="mb-3">
-            <strong>Connected as:</strong> ${d.email}
+            <strong>Connected as:</strong> <span id="gmailConnectedAs"></span>
           </div>
-          <form method="POST" action="/settings/gmail-oauth/disconnect" style="display:inline;">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button type="submit" class="btn btn-sm btn-outline-danger">Disconnect</button>
-            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="testGmailConnection()">Test Connection</button>
-          </form>
+          <button type="submit" form="gmailDisconnectForm" class="btn btn-sm btn-outline-danger">Disconnect Gmail</button>
         `;
+        document.getElementById('gmailConnectedAs').textContent = d.email || '';
         // Gmail is connected - hide SMTP section
         if (smtpSettings) smtpSettings.classList.add('d-none');
         if (smtpToggle) smtpToggle.classList.add('d-none');
@@ -291,26 +344,30 @@ window.testEmailConnection = function() {
     });
 })();
 
-window.testGmailConnection = function() {
-  const result = document.getElementById('testResult');
-  result.innerHTML = '<span class="text-muted">⏳ Testing Gmail connection...</span>';
-
-  fetch('/settings/test-email', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: '', password: '' })
-  })
-  .then(r => r.json())
-  .then(d => {
-    if (d.ok) {
-      result.innerHTML = '<span class="text-success">✅ ' + d.msg + '</span>';
-    } else {
-      result.innerHTML = '<span class="text-danger">❌ ' + d.msg + '</span>';
+// Test messages: only to the shop's own saved details. The server limits them to one a minute.
+document.querySelectorAll('.test-send').forEach(function (btn) {
+  btn.addEventListener('click', async function () {
+    const row = btn.closest('.test-row'), out = row.querySelector('.test-result');
+    btn.disabled = true; out.className = 'small mt-1 test-result text-muted'; out.textContent = 'Sending test…';
+    try {
+      const r = await fetch('{{ url_for("settings.test_message") }}', {method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({channel: btn.dataset.channel})});
+      const d = await r.json().catch(() => ({}));
+      const words = d.status === 'accepted' ? 'Sent. ' + d.msg + '. Check that it arrived.'
+                  : d.status === 'uncertain' ? 'Not sure it was sent: ' + d.msg
+                  : 'Not sent: ' + (d.msg || 'please try again.');
+      out.className = 'small mt-1 test-result ' + (d.status === 'accepted' ? 'text-success' : 'text-danger');
+      out.textContent = words;
+    } catch (e) {
+      out.className = 'small mt-1 test-result text-danger'; out.textContent = 'Not sent: check your connection and try again.';
+    } finally {
+      setTimeout(function () { btn.disabled = false; }, 3000);
     }
-  })
-  .catch(e => {
-    result.innerHTML = '<span class="text-danger">❌ Error: ' + e.message + '</span>';
   });
-};
+});
+
+document.querySelectorAll('.tpl-reset').forEach(function (btn) {
+  btn.addEventListener('click', function () { document.getElementById(btn.dataset.target).value = btn.dataset.default; });
+});
 </script>
 {% endblock %}

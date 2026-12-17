@@ -7,7 +7,7 @@ Records all attempts for audit trail.
 import sqlite3
 from datetime import datetime, date
 from app.tenant_db import (get_conn, get_debtor, get_all_debtors, get_setting,
-                           calculate_next_reminder, log_notification)
+                           calculate_next_reminder, log_notification, shop_today)
 from app.services.debt_notifier import send_reminder
 
 
@@ -24,7 +24,7 @@ def check_and_send_reminders(tid):
             stats["skipped"] = "Reminders disabled for this business"
             return stats
 
-        # Get all debtors
+        today = shop_today(tid)                       # the shop's date, not the server's (UTC on Render)
         all_debtors = get_all_debtors(tid)
 
         for debtor in all_debtors:
@@ -38,7 +38,7 @@ def check_and_send_reminders(tid):
                 if paused_until:
                     try:
                         until_date = date.fromisoformat(paused_until)
-                        if until_date >= date.today():
+                        if until_date >= today:
                             continue
                     except:
                         pass
@@ -57,7 +57,7 @@ def check_and_send_reminders(tid):
                 except:
                     continue
 
-                if next_date > date.today():
+                if next_date > today:
                     # Not due yet
                     continue
 
@@ -82,6 +82,14 @@ def check_and_send_reminders(tid):
 
                 # Send the reminder
                 ok, msg = send_reminder(tid, debtor)
+                try:
+                    log_notification(tid, f"Payment reminder — {debtor.get('name', '')}",
+                                     debtor.get("email") or debtor.get("phone") or "", "Payment reminder",
+                                     "SUCCESS" if ok else f"FAILED: {msg}",
+                                     channel=debtor.get("notify_method") or "email", source="batch",
+                                     outcome="accepted" if ok else "failed", detail=None if ok else msg)
+                except Exception as e:
+                    stats["errors"].append(f"Debtor {debtor['id']}: log failed: {e}")
 
                 # Record attempt in dispatch ledger
                 conn = get_conn(tid)

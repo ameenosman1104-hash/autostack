@@ -8,7 +8,10 @@ real recipients and delivery method, and send it once.
   sales and purchase reports.
 - Each channel (email, WhatsApp) is claimed in a locked ledger before sending, so a double click or two requests at
   once send only once. The same alert is not sent again through a channel that already succeeded within
-  DUPLICATE_WINDOW; a channel that failed can be retried.
+  DUPLICATE_WINDOW; a channel that failed can be retried. A channel whose result is uncertain (the connection broke
+  after handing the message over) is not sent again within DUPLICATE_WINDOW either, so nobody gets it twice.
+- Wording comes from the shop's editable templates (alert_templates); the figures are always included.
+- Dates and times are the shop's (Africa/Johannesburg), not the server's.
 """
 import hashlib
 import json
@@ -16,6 +19,8 @@ import re
 import time
 from datetime import date, datetime, timedelta
 
+from app.services import alert_templates, shop_time
+from app.services.delivery import ACCEPTED, UNCERTAIN
 from app.tenant_db import (get_all_debtors, get_conn, get_low_stock_products, get_setting, log_notification,
                            next_reminder, outstanding_balance)
 
@@ -60,16 +65,21 @@ def _qty(value):
     return f"{value:g}"
 
 
+def _shop_now():
+    return shop_time.utc_now().astimezone(shop_time.zone())
+
+
 def _low(tid, items):
     rows = [p for p in items if p["current_stock"] > 0]
-    return ("LOW STOCK", [f"  ! {p['name']} [{p['code']}] - Stock: {_qty(p['current_stock'])}, "
-                          f"Min: {_qty(p['reorder_level'])}" for p in rows]) if rows else None, rows
+    lines = [f"  ! {p['name']} [{p['code']}] - Stock: {_qty(p['current_stock'])}, Min: {_qty(p['reorder_level'])}"
+             for p in rows]
+    return ("low_stock", {"count": len(rows), "list": _capped(lines)}) if rows else None, rows
 
 
 def _out(tid, items):
     rows = [p for p in items if p["current_stock"] <= 0]
-    return ("OUT OF STOCK", [f"  x {p['name']} [{p['code']}] - Stock: {_qty(p['current_stock'])}"
-                             for p in rows]) if rows else None, rows
+    lines = [f"  x {p['name']} [{p['code']}] - Stock: {_qty(p['current_stock'])}" for p in rows]
+    return ("out_of_stock", {"count": len(rows), "list": _capped(lines)}) if rows else None, rows
 
 
 def _purchase_order(tid, items):
@@ -83,7 +93,7 @@ def _purchase_order(tid, items):
         total += est
         supplier = f" ({p['supplier']})" if p.get("supplier") else ""
         lines.append(f"  - {p['name']} [{p['code']}]{supplier} - Order {_qty(qty)}, est. {_money(est)}")
-    return ("SUGGESTED PURCHASE ORDER", _capped(lines) + [f"  Estimated total: {_money(total)}"]), items
+    return ("purchase_order", {"count": len(items), "list": _capped(lines), "total": _money(total)}), items
 
 
 def _debtors(tid):
@@ -92,10 +102,9 @@ def _debtors(tid):
     rows = [(d, owed) for d, owed in rows if owed > 0]
     if not rows:
         return None
-    lines = [f"  {len(rows)} debtor(s) owe {_money(sum(owed for _, owed in rows))}"]
-    lines += _capped([f"  - {d['name']} - {_money(owed)} (since {d.get('date_of_purchase') or 'unknown'})"
-                      for d, owed in rows])
-    return "OUTSTANDING DEBTORS", lines
+    lines = _capped([f"  - {d['name']} - {_money(owed)} (since {d.get('date_of_purchase') or 'unknown'})"
+                     for d, owed in rows])
+    return "debtors", {"count": len(rows), "list": lines, "total": _money(sum(owed for _, owed in rows))}
 
 
 def _overdue(tid):
@@ -109,32 +118,34 @@ def _overdue(tid):
     if not rows:
         return None
     rows.sort(key=lambda r: -r[1])
-    lines = [f"  {len(rows)} overdue payment(s) totalling {_money(sum(r[1] for r in rows))}"]
-    lines += _capped([f"  - {d['name']} - {_money(owed)} (payment reminder was due {due})" for d, owed, due in rows])
-    return "OVERDUE PAYMENTS", lines
+    lines = _capped([f"  - {d['name']} - {_money(owed)} (payment reminder was due {due})" for d, owed, due in rows])
+    return "overdue", {"count": len(rows), "list": lines, "total": _money(sum(r[1] for r in rows))}
 
 
 def _daily_sales(tid, include_empty):
-    today = date.today().isoformat()
+    """Today's completed sales in the shop's timezone. A sale counts on its business date; older sales without one
+    count on the date part of their sale time, the same rule Cash-Up uses."""
     conn = get_conn(tid)
     try:
-        count, total = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(total),0) FROM invoices WHERE DATE(sale_date)=? AND status='completed'",
-            (today,)).fetchone()
+        today = shop_time.today_business_date(conn)
+        where = ("status='completed' AND (business_date = ? OR (business_date IS NULL AND DATE(sale_date) = ?))"
+                 if "business_date" in {r[1] for r in conn.execute("PRAGMA table_info(invoices)")}
+                 else "status='completed' AND DATE(sale_date) = ?")
+        args = (today, today) if "business_date" in where else (today,)
+        count, total = conn.execute(f"SELECT COUNT(*), COALESCE(SUM(total),0) FROM invoices WHERE {where}",
+                                    args).fetchone()
         methods = conn.execute(
-            """SELECT COALESCE(NULLIF(payment_method,''),'Other') AS method, COUNT(*), COALESCE(SUM(total),0)
-               FROM invoices WHERE DATE(sale_date)=? AND status='completed' GROUP BY 1 ORDER BY 3 DESC""",
-            (today,)).fetchall()
+            f"""SELECT COALESCE(NULLIF(payment_method,''),'Other') AS method, COUNT(*), COALESCE(SUM(total),0)
+               FROM invoices WHERE {where} GROUP BY 1 ORDER BY 3 DESC""", args).fetchall()
     finally:
         conn.close()
     if not count and not include_empty:
         return None
-    lines = [f"  Date: {date.today().strftime('%d %b %Y')}",
-             f"  Completed sales: {count}", f"  Total: {_money(total)}"]
-    lines += [f"  - {m[0]}: {m[1]} sale(s), {_money(m[2])}" for m in methods]
+    lines = [f"  - {m[0]}: {m[1]} sale(s), {_money(m[2])}" for m in methods]
     if not count:
         lines.append("  No completed sales yet today.")
-    return "DAILY SALES SUMMARY", lines
+    return "daily_sales", {"count": count, "list": lines, "total": _money(total),
+                           "date": date.fromisoformat(today).strftime("%d %b %Y")}
 
 
 def compose(tid, kind):
@@ -166,12 +177,14 @@ def compose(tid, kind):
 
     business = get_setting(tid, "business_name", "") or "Your Business"
     label = TYPES[kind]
+    now = _shop_now()
     body = []
-    for title, lines in sections:
-        body += [f"{title}:"] + (_capped(lines) if title != "SUGGESTED PURCHASE ORDER" else lines) + [""]
+    for section_kind, values in sections:
+        values = {"business": business, "date": now.strftime("%d %b %Y"), **values}
+        body += [alert_templates.render(tid, section_kind, values), ""]
     if pdf_items and kind in STOCK | {"all"}:
         body.append("Please generate a Purchase Order in AutoStack.")
-    text = "\n".join([f"{label.upper()} - {business}", f"Generated: {time.strftime('%d %b %Y, %I:%M %p')}", ""]
+    text = "\n".join([f"{label.upper()} - {business}", f"Generated: {now.strftime('%d %b %Y, %I:%M %p')}", ""]
                      + body).rstrip()
     empty_reason = {
         "low_stock": "No products are low on stock. Nothing to send.",
@@ -216,7 +229,8 @@ def _customer_contacts(tid):
 
 def channels(tid, kind):
     """Where this alert would go: each channel with its real recipients, or why it cannot be used."""
-    from app.services.notifier import email_problem, email_recipients, whatsapp_phone, whatsapp_problem
+    from app.services.delivery import email_provider_name, email_sender_problem, whatsapp_phone, whatsapp_problem
+    from app.services.notifier import email_recipients
     method = get_setting(tid, "notification_method", "email") or "email"
     wanted = {"email": ["email"], "callmebot": ["whatsapp"], "both": ["email", "whatsapp"]}.get(method, ["email"])
     emails, phones = _customer_contacts(tid) if kind in FINANCIAL else (set(), set())
@@ -224,7 +238,8 @@ def channels(tid, kind):
     for channel in wanted:
         if channel == "email":
             recipients = email_recipients(tid)
-            problem = email_problem(tid)
+            problem = email_sender_problem(tid) or (None if recipients else
+                                                    "No alert email address is saved in Settings.")
             blocked = [r for r in recipients if r.lower() in emails]
         else:
             phone = whatsapp_phone(tid)
@@ -238,7 +253,9 @@ def channels(tid, kind):
                     "to the business's own alert recipients, so " + ("it will be skipped." if allowed else
                                                                       "this alert cannot be sent this way."))
         ready = problem is None and bool(allowed)
-        out.append({"channel": channel, "name": CHANNEL_NAMES[channel], "recipients": allowed, "blocked": blocked,
+        provider = email_provider_name(tid) if channel == "email" else "CallMeBot"
+        out.append({"channel": channel, "name": CHANNEL_NAMES[channel], "provider": provider,
+                    "recipients": allowed, "blocked": blocked,
                     "ready": ready, "problem": problem or (note if not allowed else None),
                     "warning": note if allowed else None})
     return method, out
@@ -282,8 +299,9 @@ def _now():
     return datetime.now()
 
 
-def _claim(tid, fingerprint, kind, wanted):
-    """Atomically claim each channel that may send now. Returns ({channel: row id}, {channel: skip result})."""
+def _claim(tid, fingerprint, kind, wanted, window=DUPLICATE_WINDOW, allow_after_uncertain=False):
+    """Atomically claim each channel that may send now. Returns ({channel: row id}, {channel: skip result}).
+    window=None blocks a repeat for good (the fingerprint itself then carries the day)."""
     conn = get_conn(tid)
     claimed, skipped = {}, {}
     try:
@@ -296,9 +314,15 @@ def _claim(tid, fingerprint, kind, wanted):
                                   ORDER BY id DESC LIMIT 1""", (fingerprint, channel)).fetchone()
             if row:
                 updated = datetime.fromisoformat(row["updated_at"])
-                if row["status"] == "sent" and now - updated < DUPLICATE_WINDOW:
+                recent = window is None or now - updated < window
+                if row["status"] == "sent" and recent:
                     skipped[channel] = {"status": "already_sent",
-                                        "message": f"Already sent at {updated.strftime('%H:%M')}; not sent again."}
+                                        "message": f"Already sent at {_clock(updated)}; not sent again."}
+                    continue
+                if row["status"] == UNCERTAIN and recent and not allow_after_uncertain:
+                    skipped[channel] = {"status": "already_uncertain",
+                                        "message": f"An earlier send at {_clock(updated)} may have gone through, so it "
+                                                   "is not sent again. Check before trying later."}
                     continue
                 if row["status"] == "sending" and now - updated < STALE_SENDING:
                     skipped[channel] = {"status": "in_progress", "message": "Already being sent; not sent again."}
@@ -316,19 +340,28 @@ def _claim(tid, fingerprint, kind, wanted):
     return claimed, skipped
 
 
-def _finish(tid, row_id, ok, detail):
+def _clock(moment):
+    """A ledger time (server-local, naive) shown as the shop's time."""
+    try:
+        return moment.astimezone(shop_time.zone()).strftime("%H:%M")
+    except (ValueError, OverflowError):
+        return moment.strftime("%H:%M")
+
+
+def _finish(tid, row_id, status, detail):
+    """status: accepted, failed or uncertain."""
+    stored = {"accepted": "sent", "failed": "failed", "uncertain": UNCERTAIN}.get(status, "failed")
     conn = get_conn(tid)
     try:
         conn.execute("UPDATE alert_dispatch SET status=?, detail=?, updated_at=? WHERE id=?",
-                     ("sent" if ok else "failed", detail[:500], _now().isoformat(), row_id))
+                     (stored, (detail or "")[:500], _now().isoformat(), row_id))
         conn.commit()
     finally:
         conn.close()
 
 
-def send(tid, kind, token):
+def send(tid, kind, token, source="manual"):
     """Send the previewed alert. Refuses when the alert changed since the preview, so what was shown is what goes."""
-    from app.services.notifier import _build_pdf, send_email, send_whatsapp
     current = preview(tid, kind)
     if current["empty"]:
         raise AlertError(current["empty_reason"])
@@ -350,24 +383,84 @@ def send(tid, kind, token):
             results.append({"channel": name, "name": chan["name"], "ok": skipped[name]["status"] == "already_sent",
                             "recipients": chan["recipients"], **skipped[name]})
             continue
-        try:
-            if name == "email":
-                pdf = None
-                if content["pdf_items"]:
-                    try:
-                        pdf = _build_pdf(tid, content["pdf_items"])
-                    except Exception:
-                        pdf = None
-                ok, message = send_email(tid, content["subject"], content["text"], pdf,
-                                         f"{kind.replace('_', '-')}-{time.strftime('%Y%m%d-%H%M')}.pdf",
-                                         recipients=chan["recipients"])
-            else:
-                ok, message = send_whatsapp(tid, content["text"])
-        except Exception as exc:                       # never leave a channel claimed as "sending"
-            ok, message = False, f"{type(exc).__name__}: could not send."
-        _finish(tid, claimed[name], ok, message)
-        log_notification(tid, f"{current['label']} ({chan['name']})", ", ".join(chan["recipients"]),
-                         current["subject"], "SUCCESS" if ok else f"FAILED: {message}")
-        results.append({"channel": name, "name": chan["name"], "status": "sent" if ok else "failed", "ok": ok,
-                        "message": message, "recipients": chan["recipients"]})
+        result = deliver(tid, name, chan, content, kind)
+        _finish(tid, claimed[name], result["status"], result["message"])
+        log_attempt(tid, f"{current['label']} ({chan['name']})", name, chan["recipients"], current["subject"], result,
+                    source)
+        results.append({"channel": name, "name": chan["name"], "ok": result["ok"], "message": result["message"],
+                        "status": {"accepted": "sent"}.get(result["status"], result["status"]),
+                        "recipients": chan["recipients"]})
     return {"changed": False, "results": results, "label": current["label"]}
+
+
+def log_attempt(tid, title, channel, recipients, subject, result, source="manual"):
+    """Write one attempt to the Notification Log with a plain status and reason."""
+    ok = result["status"] == ACCEPTED
+    log_notification(tid, title, ", ".join(recipients), subject, "SUCCESS" if ok else f"FAILED: {result['message']}",
+                     channel=channel, source=source, outcome=result["status"],
+                     detail=None if ok else result["message"], provider=result.get("provider"))
+
+
+def deliver(tid, name, chan, content, kind):
+    """Hand one channel's message to its provider. Never raises: an unexpected error is a failure."""
+    from app.services.delivery import FAILED, outcome, send_business_whatsapp, send_email
+    from app.services.notifier import _build_pdf
+    try:
+        if name == "email":
+            pdf = None
+            if content["pdf_items"]:
+                try:
+                    pdf = _build_pdf(tid, content["pdf_items"])
+                except Exception:
+                    pdf = None
+            return send_email(tid, chan["recipients"], content["subject"], content["text"], pdf,
+                              f"{kind.replace('_', '-')}-{_shop_now().strftime('%Y%m%d-%H%M')}.pdf")
+        return send_business_whatsapp(tid, content["text"])
+    except Exception as exc:                           # never leave a channel claimed as "sending"
+        return outcome(FAILED, f"{type(exc).__name__}: could not send.")
+
+
+TEST_WINDOW = timedelta(minutes=1)
+
+
+def test_channels(tid):
+    """Which test messages this shop can send: only to its own saved email addresses and WhatsApp number."""
+    from app.services.delivery import email_provider_name, email_sender_problem, whatsapp_phone, whatsapp_problem
+    from app.services.notifier import email_recipients
+    emails = email_recipients(tid)
+    phone = whatsapp_phone(tid)
+    return {
+        "email": {"recipients": emails, "provider": email_provider_name(tid),
+                  "problem": email_sender_problem(tid) or (None if emails else
+                                                           "No alert email address is saved in Settings.")},
+        "whatsapp": {"recipients": ["+" + phone] if phone else [], "provider": "CallMeBot",
+                     "problem": whatsapp_problem(tid)},
+    }
+
+
+def send_test(tid, channel):
+    """Send a short test message to the shop's own saved address or number. At most one per channel per minute."""
+    from app.services.delivery import send_business_whatsapp, send_email
+    if channel not in CHANNEL_NAMES:
+        raise AlertError("Choose email or WhatsApp to test.")
+    info = test_channels(tid)[channel]
+    if info["problem"]:
+        raise AlertError(info["problem"])
+    business = get_setting(tid, "business_name", "") or "your shop"
+    name = CHANNEL_NAMES[channel]
+    subject = f"AutoStack test message — {business}"
+    text = (f"This is a test message from AutoStack for {business}.\n\n"
+            f"If you can read this, {name.lower()} alerts can reach you. You do not need to reply.\n"
+            f"Sent: {_shop_now().strftime('%d %b %Y, %H:%M')}")
+    fingerprint = hashlib.sha256(json.dumps(["test", channel, info["recipients"]]).encode()).hexdigest()[:32]
+    claimed, skipped = _claim(tid, fingerprint, "test", [channel], window=TEST_WINDOW)
+    if channel in skipped:
+        raise AlertError("A test message was just sent. Wait a minute before sending another.")
+    if channel == "email":
+        result = send_email(tid, info["recipients"], subject, text)
+    else:
+        result = send_business_whatsapp(tid, text)
+    _finish(tid, claimed[channel], result["status"], result["message"])
+    log_attempt(tid, f"Test message ({name})", channel, info["recipients"], subject, result, "test")
+    return {"channel": channel, "status": result["status"], "ok": result["ok"], "message": result["message"],
+            "recipients": info["recipients"]}

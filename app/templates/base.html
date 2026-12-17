@@ -663,7 +663,10 @@
       if (c.problem) card.append(el('div', 'small ch-problem', c.problem));
       if (c.warning) card.append(el('div', 'small ch-problem', c.warning));
       var r = byChannel[c.channel];
-      if (r) card.append(el('div', 'small ch-result ' + (r.ok ? 'ok' : 'bad'), (r.ok ? '✓ ' : '✗ ') + r.message));
+      if (r) {
+        var unsure = r.status === 'uncertain' || r.status === 'already_uncertain';
+        card.append(el('div', 'small ch-result ' + (r.ok ? 'ok' : 'bad'), (r.ok ? '✓ ' : unsure ? '? ' : '✗ ') + r.message));
+      }
       box.append(card);
     });
     var att = q('.alert-attachment'); att.hidden = !p.attachment; att.querySelector('span').textContent = p.attachment || '';
@@ -705,8 +708,13 @@
       if (!r.ok) throw new Error(data.error || (r.status === 400 ? 'The request was refused. Reload the page and try again.' : 'Sending failed. Try again.'));
       render(current, data.results);
       var failed = data.results.filter(function (x) {return x.status === 'failed';});
+      var unsure = data.results.filter(function (x) {return x.status === 'uncertain' || x.status === 'already_uncertain';});
       var okCount = data.results.filter(function (x) {return x.ok;}).length;
-      if (failed.length) {
+      if (unsure.length) {
+        outcome('Not sure if it was sent: the connection broke while sending. Check your email or WhatsApp. ' +
+                'To avoid a duplicate, it will not be sent again for 15 minutes.', 'bad');
+        setConfirm(failed.length > 0, failed.length ? 'Retry failed' : 'Not sent again');
+      } else if (failed.length) {
         outcome((okCount ? 'Partly sent. ' : 'Not sent. ') + 'You can retry; channels that already succeeded will not be sent again.', 'bad');
         setConfirm(true, 'Retry failed');
       } else if (okCount) {

@@ -736,6 +736,19 @@ def get_cancelled_debtors(tid):
     return rows
 
 
+def shop_today(tid=None):
+    """Today's date in the shop's timezone (Africa/Johannesburg unless the shop set another), not the server's."""
+    from app.services import shop_time
+    name = None
+    if tid is not None:
+        try:
+            name = get_setting(tid, shop_time.SHOP_TIMEZONE_SETTING, "") or None
+            shop_time.zone(name)
+        except Exception:
+            name = None
+    return date.fromisoformat(shop_time.business_date_for(None, name))
+
+
 def next_reminder(debtor, tid=None):
     """Display the resolved schedule; exact manual dates remain authoritative."""
     try:
@@ -745,7 +758,7 @@ def next_reminder(debtor, tid=None):
             return "—", "unscheduled"
         nxt = date.fromisoformat(value)
 
-        today = date.today()
+        today = shop_today(tid)
         if nxt < today:
             return nxt.strftime("%d %b %Y"), "overdue"
         elif nxt == today:
@@ -759,23 +772,64 @@ def next_reminder(debtor, tid=None):
 
 # ── Notifications ─────────────────────────────────────────────────────────────
 
-def log_notification(tid, ntype, recipient, message, status):
+def log_notification(tid, ntype, recipient, message, status, channel=None, source="manual", outcome=None,
+                     detail=None, provider=None):
+    """Record one notification attempt. status keeps the old SUCCESS / FAILED: text for older screens; outcome is
+    accepted, failed, uncertain or opened (a WhatsApp link opened by hand, not confirmed sent)."""
     conn = get_conn(tid)
-    conn.execute(
-        "INSERT INTO notification_log (notification_type,recipient,message,status) VALUES (?,?,?,?)",
-        (ntype, recipient, message[:1000], status)
-    )
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute(
+            """INSERT INTO notification_log (notification_type, recipient, message, status, channel, source, outcome,
+               detail, provider) VALUES (?,?,?,?,?,?,?,?,?)""",
+            (ntype, recipient, (message or "")[:1000], status, channel, source, outcome, (detail or "")[:500] or None,
+             provider))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+NOT_NOTIFICATIONS = ("debtor_import", "product_import")   # import history shares the table but is shown elsewhere
+
+
+def _log_row_for_display(row):
+    """Fill in what older rows did not store: channel from the type, outcome and reason from the status text,
+    and the time in the shop's timezone."""
+    from app.services import shop_time
+    from datetime import datetime, timezone
+    row = dict(row)
+    status = row.get("status") or ""
+    kind = row.get("notification_type") or ""
+    if not row.get("channel"):
+        row["channel"] = ("whatsapp" if "(WhatsApp)" in kind else "email" if "(Email)" in kind
+                          else "email" if kind == "inventory_alert" else None)
+    if not row.get("outcome"):
+        upper = status.upper()
+        row["outcome"] = ("accepted" if upper.startswith("SUCCESS") else "failed" if upper.startswith("FAILED")
+                          else None)
+    if not row.get("detail") and status.upper().startswith("FAILED"):
+        row["detail"] = status.split(":", 1)[1].strip() if ":" in status else ""
+    if row["outcome"] == "failed" and not row.get("detail"):
+        row["detail"] = "No reason was recorded for this older entry."
+    if kind == "inventory_alert":
+        row["notification_type"] = "Low stock alert (old button)"
+    row["source"] = row.get("source") or "manual"
+    row["shown_at"] = row.get("created_at") or ""
+    try:
+        moment = datetime.strptime(row["created_at"][:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        row["shown_at"] = moment.astimezone(shop_time.zone()).strftime("%d %b %Y, %H:%M")
+    except (TypeError, ValueError):
+        pass
+    return row
 
 
 def get_notification_log(tid, limit=100):
     conn = get_conn(tid)
     rows = conn.execute(
-        "SELECT * FROM notification_log ORDER BY created_at DESC LIMIT ?", (limit,)
+        f"""SELECT * FROM notification_log WHERE notification_type NOT IN ({','.join('?' * len(NOT_NOTIFICATIONS))})
+            ORDER BY created_at DESC, id DESC LIMIT ?""", (*NOT_NOTIFICATIONS, limit)
     ).fetchall()
     conn.close()
-    return [dict(r) for r in rows]
+    return [_log_row_for_display(r) for r in rows]
 
 
 # ── Sales ─────────────────────────────────────────────────────────────────────

@@ -32,6 +32,18 @@ def index():
         except ValueError:
             flash("Reminder interval must be between 1 and 365 days.", "danger")
             return redirect(url_for("settings.index"))
+        from ..services import alert_templates
+        templates = {}
+        for kind in alert_templates.ORDER:             # check every alert message before saving anything
+            field = alert_templates.setting_key(kind)
+            if field not in request.form:
+                continue
+            try:
+                text = alert_templates.validate(kind, request.form.get(field, ""))
+            except ValueError as exc:
+                flash(f"{exc} Nothing was saved.", "danger")
+                return redirect(url_for("settings.index"))
+            templates[field] = "" if text == alert_templates.TEMPLATES[kind]["default"] else text
         # Handle password clear checkbox
         if request.form.get("clear_email_password") == "1":
             from ..tenant_db import delete_setting
@@ -61,6 +73,8 @@ def index():
                 print(f"[SETTINGS] Saved {key} (length: {len(value)} chars)")
             elif key == "email_sender" and value:
                 print(f"[SETTINGS] Saved {key}: {value}")
+        for field, text in templates.items():
+            save_setting(tid, field, text)
         from ..tenant_db import get_all_debtors, calculate_next_reminder
         for debtor in get_all_debtors(tid):
             if debtor.get("reminder_mode", "default") == "default":
@@ -72,8 +86,26 @@ def index():
         flash("Settings saved.", "success")
         return redirect(url_for("settings.index"))
     settings = get_all_settings(tid)
-    print(f"[SETTINGS] Loaded settings for tenant {tid}: email_sender={settings.get('email_sender', 'NOT FOUND')}")
-    return render_template("settings.html", s=settings)
+    from ..services import alert_templates
+    from ..services.shop_alerts import test_channels
+    templates = [{"kind": kind, "field": alert_templates.setting_key(kind), "label": info["label"],
+                  "text": alert_templates.saved(tid, kind), "default": info["default"], "required": info["required"]}
+                 for kind, info in alert_templates.TEMPLATES.items()]
+    return render_template("settings.html", s=settings, alert_templates=templates,
+                           placeholders=alert_templates.PLACEHOLDERS, test_channels=test_channels(tid))
+
+
+@settings_bp.route("/test-message", methods=["POST"])
+@login_required
+def test_message():
+    """Send a short test to the shop's own saved email addresses or WhatsApp number. Never to customers."""
+    from ..services.shop_alerts import AlertError, send_test
+    data = request.get_json(silent=True) or {}
+    try:
+        result = send_test(current_user.tenant_id, str(data.get("channel", "")))
+    except AlertError as exc:
+        return jsonify(ok=False, msg=str(exc)), 400
+    return jsonify(ok=result["ok"], status=result["status"], msg=result["message"], recipients=result["recipients"])
 
 
 @settings_bp.route("/test-email", methods=["POST"])

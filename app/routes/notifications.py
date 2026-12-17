@@ -1,7 +1,6 @@
 from flask import Blueprint, render_template, jsonify, request
 from flask_login import login_required, current_user
-from ..tenant_db import get_notification_log, get_low_stock_products, get_setting
-from ..tenant_db import log_notification
+from ..tenant_db import get_notification_log
 
 notifications_bp = Blueprint("notifications", __name__)
 
@@ -16,15 +15,9 @@ def index():
 @notifications_bp.route("/send-alert", methods=["POST"])
 @login_required
 def send_alert():
-    tid   = current_user.tenant_id
-    low   = get_low_stock_products(tid)
-    if not low:
-        return jsonify(ok=False, msg="All stock levels are OK — no alert needed.")
-
-    from ..services.notifier import send_low_stock_alert
-    ok, msg = send_low_stock_alert(tid, low)
-    log_notification(tid, "inventory_alert", "", f"{len(low)} items", "SUCCESS" if ok else f"FAILED: {msg}")
-    return jsonify(ok=ok, msg=msg)
+    """Retired: the old one-click low stock alert skipped the preview and duplicate checks. Nothing is sent."""
+    return jsonify(ok=False, msg="This old alert button was replaced. Use Send Alert at the top of the page to "
+                                 "preview and send an alert."), 410
 
 
 @notifications_bp.route("/alerts/preview", methods=["GET"])

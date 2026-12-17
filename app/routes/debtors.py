@@ -1138,23 +1138,46 @@ def suggest():
     } for d in hits[:10]])
 
 
+@debtors_bp.route("/<int:did>/reminder-preview")
+@login_required
+def reminder_preview(did):
+    """Exactly what this debtor's reminder would say, to whom and how. Sends nothing."""
+    from ..services import debtor_reminders
+    try:
+        return jsonify(debtor_reminders.preview(current_user.tenant_id, did))
+    except debtor_reminders.NotFound:
+        return jsonify(error="Debtor not found."), 404
+
+
 @debtors_bp.route("/<int:did>/send", methods=["POST"])
 @login_required
 def send_one(did):
-    tid    = current_user.tenant_id
-    debtor = get_debtor(tid, did)
-    if not debtor:
-        return jsonify(ok=False, msg="Not found")
-    if debtor.get("status") == CANCELLED:
-        return jsonify(ok=False, msg="This debt was cancelled, so no reminder is sent.")
-    from ..services.debt_notifier import send_reminder
-    ok, msg = send_reminder(tid, debtor)
-    if ok:
-        from datetime import datetime
-        update_debtor(tid, did, last_reminded=datetime.now().strftime("%Y-%m-%d"))
-        # Recalculate next reminder based on purchase date + interval (does NOT change reminder mode)
-        calculate_next_reminder(tid, did)
-    return jsonify(ok=ok, msg=msg)
+    """Send one payment reminder to this debtor's own contact. Once per customer per day; every attempt is logged."""
+    from ..services import debtor_reminders
+    data = request.get_json(silent=True) or {}
+    try:
+        result = debtor_reminders.send(current_user.tenant_id, did, token=str(data.get("token") or "") or None,
+                                       confirm_resend=data.get("confirm_resend") is True)
+    except debtor_reminders.NotFound:
+        return jsonify(ok=False, msg="Debtor not found."), 404
+    except debtor_reminders.ReminderError as exc:
+        return jsonify(ok=False, msg=str(exc))
+    if result["status"] == "changed":
+        return jsonify(ok=False, msg=result["msg"], status="changed", preview=result["preview"]), 409
+    return jsonify(ok=result["ok"], msg=result["msg"], status=result["status"])
+
+
+@debtors_bp.route("/<int:did>/whatsapp-opened", methods=["POST"])
+@login_required
+def whatsapp_opened(did):
+    """Log that WhatsApp was opened with the reminder ready. Not counted as sent."""
+    from ..services import debtor_reminders
+    try:
+        return jsonify(debtor_reminders.opened_in_whatsapp(current_user.tenant_id, did))
+    except debtor_reminders.NotFound:
+        return jsonify(ok=False, msg="Debtor not found."), 404
+    except debtor_reminders.ReminderError as exc:
+        return jsonify(ok=False, msg=str(exc)), 400
 
 
 @debtors_bp.route("/<int:did>/set-next-reminder", methods=["POST"])

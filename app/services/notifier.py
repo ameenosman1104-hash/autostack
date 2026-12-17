@@ -215,32 +215,10 @@ def _build_pdf(tid, low_stock_items):
     return buf.read()
 
 
-def send_low_stock_alert(tid, low_stock_items):
-    message = _build_message(tid, low_stock_items)
-    method  = get_setting(tid, "notification_method", "email")
-    if method == "email":
-        return _via_email(tid, message, low_stock_items)
-    elif method == "callmebot":
-        return send_whatsapp(tid, message)
-    elif method == "both":
-        ok1, msg1 = _via_email(tid, message, low_stock_items)
-        ok2, msg2 = send_whatsapp(tid, message)
-        ok = ok1 or ok2
-        parts = []
-        if ok1: parts.append(msg1)
-        else:   parts.append(f"Email failed: {msg1}")
-        if ok2: parts.append(msg2)
-        else:   parts.append(f"WhatsApp failed: {msg2}")
-        return ok, " | ".join(parts)
-    return False, f"Unknown notification method: {method}"
-
-
 def email_problem(tid):
     """Why email alerts cannot be sent, or None when Settings has everything needed."""
-    if not get_setting(tid, "email_sender", ""):   return "Sender email not configured in Settings."
-    if not get_setting(tid, "email_password", ""): return "Email password not configured in Settings."
-    if not email_recipients(tid):                  return "No recipient email addresses configured."
-    return None
+    from app.services.delivery import email_sender_problem
+    return email_sender_problem(tid) or (None if email_recipients(tid) else "No recipient email addresses configured.")
 
 
 def email_recipients(tid):
@@ -261,92 +239,25 @@ def _via_email(tid, message, low_stock_items=None):
 
 
 def send_email(tid, subject, message, pdf_bytes=None, pdf_name=None, recipients=None):
-    """Send a plain-text email (with an optional PDF) to the shop's configured alert recipients."""
-    import smtplib
-    from email.mime.multipart import MIMEMultipart
-    from email.mime.text import MIMEText
-    from email.mime.application import MIMEApplication
-
-    problem = email_problem(tid)
-    if problem:
-        return False, problem
-    smtp_host  = get_setting(tid, "email_smtp_host", "smtp.gmail.com")
-    smtp_port  = int(get_setting(tid, "email_smtp_port", "587"))
-    sender     = get_setting(tid, "email_sender", "")
-    password   = get_setting(tid, "email_password", "")
-    recipients = email_recipients(tid) if recipients is None else recipients
-    if not recipients:
-        return False, "No recipient email addresses configured."
-
-    try:
-        server = smtplib.SMTP(smtp_host, smtp_port, timeout=15)
-        server.starttls()
-        server.login(sender, password)
-        for to in recipients:
-            msg = MIMEMultipart("mixed")
-            msg["Subject"] = subject
-            msg["From"]    = sender
-            msg["To"]      = to
-
-            # Plain-text body
-            msg.attach(MIMEText(message, "plain"))
-
-            # PDF attachment
-            if pdf_bytes:
-                pdf_part = MIMEApplication(pdf_bytes, _subtype="pdf")
-                pdf_part.add_header("Content-Disposition", "attachment", filename=pdf_name or "alert.pdf")
-                msg.attach(pdf_part)
-
-            server.sendmail(sender, to, msg.as_string())
-        server.quit()
-        return True, (f"Alert + PDF sent to {len(recipients)} recipient(s)" if pdf_bytes
-                      else f"Alert sent to {len(recipients)} recipient(s)")
-    except smtplib.SMTPAuthenticationError:
-        return False, "Gmail auth failed — check App Password in Settings."
-    except Exception as e:
-        return False, str(e)
-
-
-WHATSAPP_LIMIT = 3000   # CallMeBot sends the text in the request address, which must stay short
+    """Send to the shop's alert email addresses through the shared sender (Gmail when connected, otherwise SMTP)."""
+    from app.services.delivery import send_email as deliver
+    result = deliver(tid, email_recipients(tid) if recipients is None else recipients, subject, message,
+                     pdf_bytes, pdf_name)
+    return result["ok"], result["message"]
 
 
 def whatsapp_problem(tid):
-    """Why WhatsApp alerts cannot be sent, or None when Settings has everything needed."""
-    phone = whatsapp_phone(tid)
-    if not phone:
-        return "WhatsApp is not set up: add your WhatsApp number (with country code) in Settings."
-    if not (8 <= len(phone) <= 15):
-        return "WhatsApp is not set up: the WhatsApp number in Settings is not a valid number with country code."
-    if not get_setting(tid, "callmebot_api_key", "").strip():
-        return ("WhatsApp is not set up: add the CallMeBot API key for this number in Settings "
-                "(CallMeBot sends it to you on WhatsApp after you allow it).")
-    return None
+    from app.services.delivery import whatsapp_problem as problem
+    return problem(tid)
 
 
 def whatsapp_phone(tid):
-    return re.sub(r"\D", "", get_setting(tid, "whatsapp_number", ""))
+    from app.services.delivery import whatsapp_phone as phone
+    return phone(tid)
 
 
 def send_whatsapp(tid, message):
-    """Send to the shop's own WhatsApp number through CallMeBot. Counts as sent only when CallMeBot confirms it
-    accepted the message. The API key is never included in any message or log."""
-    problem = whatsapp_problem(tid)
-    if problem:
-        return False, problem
-    api_key = get_setting(tid, "callmebot_api_key", "").strip()
-    if len(message) > WHATSAPP_LIMIT:
-        message = message[:WHATSAPP_LIMIT - 40].rstrip() + "\n… (shortened; see email for the full alert)"
-    try:
-        import requests
-        resp = requests.get("https://api.callmebot.com/whatsapp.php",
-                            params={"phone": whatsapp_phone(tid), "text": message, "apikey": api_key}, timeout=20)
-    except Exception as exc:
-        return False, f"WhatsApp could not reach CallMeBot ({type(exc).__name__}). Try again."
-    text = re.sub(r"<[^>]+>", " ", resp.text or "")
-    text = " ".join(text.replace(api_key, "***").split())
-    lowered = text.lower()
-    if resp.status_code == 200 and ("message queued" in lowered or "message sent" in lowered) and "error" not in lowered:
-        return True, "WhatsApp accepted by CallMeBot"
-    if "apikey" in lowered and ("invalid" in lowered or "not" in lowered):
-        return False, "CallMeBot rejected the API key. Check the CallMeBot API key and WhatsApp number in Settings."
-    return False, f"CallMeBot did not accept the message (HTTP {resp.status_code}): {text[:160] or 'no reply'}"
+    """Send to the shop's own WhatsApp number through the shared sender."""
+    from app.services.delivery import send_business_whatsapp
+    result = send_business_whatsapp(tid, message)
+    return result["ok"], result["message"]

@@ -198,7 +198,7 @@
               {% if d.status != 'CANCELLED' %}<a href="{{ url_for('debtors.edit', did=d.id) }}" class="btn btn-outline-secondary" title="Edit"><i class="bi bi-pencil"></i></a>{% endif %}
               {% if not d.is_paid %}
                 <button type="button" class="btn btn-outline-success" title="Record payment" onclick='showPaymentQuickRecord({{ d.id }}, {{ d.name|tojson }}, {{ d.remaining_balance }})'><i class="bi bi-cash-coin"></i></button>
-                <button class="btn btn-outline-primary" title="Send reminder" onclick="sendReminder({{ d.id }}, this)"><i class="bi bi-envelope"></i></button>
+                <button class="btn btn-outline-primary" title="Send reminder" onclick="sendReminder({{ d.id }})" aria-label="Send reminder to {{ d.name }}"><i class="bi bi-envelope"></i></button>
               {% endif %}
             </div>
           </td>
@@ -257,21 +257,118 @@
   </div>
 </div>
 
+<!-- Payment reminder preview: what goes to whom and how, before anything is sent -->
+<div class="modal fade" id="reminderModal" tabindex="-1" aria-labelledby="reminderModalTitle">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="reminderModalTitle"><i class="bi bi-envelope me-2"></i>Payment reminder: <span class="rm-name"></span></h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="rm-loading text-muted">Loading preview…</div>
+        <div class="rm-preview" hidden>
+          <dl class="rm-facts">
+            <dt>To</dt><dd class="rm-to"></dd>
+            <dt>Send by</dt><dd class="rm-channel"></dd>
+            <dt>Still owed</dt><dd class="rm-amount"></dd>
+          </dl>
+          <div class="rm-problem small text-danger mb-2" hidden></div>
+          <div class="rm-today small mb-2" hidden></div>
+          <div class="small text-muted mb-1">Message</div>
+          <pre class="rm-message"></pre>
+          <div class="form-check rm-resend-box mb-2" hidden>
+            <input type="checkbox" id="rmResend" class="form-check-input">
+            <label class="form-check-label small" for="rmResend">I checked: the customer did not get the earlier reminder. Send it again.</label>
+          </div>
+        </div>
+        <div class="rm-outcome small" role="status"></div>
+      </div>
+      <div class="modal-footer flex-wrap gap-2">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+        <a class="btn btn-success rm-whatsapp" target="_blank" rel="noopener" hidden><i class="bi bi-whatsapp me-1"></i>Open in WhatsApp</a>
+        <button type="button" class="btn btn-primary rm-send" disabled><i class="bi bi-send me-1"></i><span>Send reminder</span></button>
+      </div>
+    </div>
+  </div>
+</div>
+<style>
+#reminderModal .rm-facts {display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1rem;margin-bottom:.75rem}
+#reminderModal .rm-facts dt {font-weight:600;color:var(--text-secondary, #94a3b8)}
+#reminderModal .rm-facts dd {margin:0;word-break:break-word}
+#reminderModal .rm-message {white-space:pre-wrap;word-break:break-word;font-size:.85rem;background:var(--bg-secondary, #1e293b);padding:.75rem;border-radius:6px;max-height:40vh;overflow:auto}
+#reminderModal .rm-outcome.ok {color:#16a34a} #reminderModal .rm-outcome.bad {color:#dc2626}
+</style>
+
 {% endblock %}
 
 {% block scripts %}
 <script>
 
-function sendReminder(did, btn) {
-  btn.disabled = true;
-  btn.innerHTML = '<i class="bi bi-hourglass-split"></i>';
-  fetch(`/debtors/${did}/send`, {method:'POST', headers:{'Content-Type':'application/json'}})
-    .then(r=>r.json()).then(d=>{
-      alert(d.ok ? '✓ ' + d.msg : '✗ ' + d.msg);
-      btn.disabled = false;
-      btn.innerHTML = '<i class="bi bi-envelope"></i>';
-    });
-}
+// One customer's payment reminder: preview first, then send once. "Open in WhatsApp" only opens WhatsApp with the
+// message ready; it is logged as opened, never as sent.
+(function(){
+  const modalEl = document.getElementById('reminderModal');
+  const q = sel => modalEl.querySelector(sel);
+  const sendBtn = q('.rm-send'), waLink = q('.rm-whatsapp'), resend = document.getElementById('rmResend');
+  let current = null, sending = false;
+  function outcome(text, cls) { const o = q('.rm-outcome'); o.textContent = text || ''; o.className = 'rm-outcome small' + (cls ? ' ' + cls : ''); }
+  function show(el, text) { el.hidden = !text; el.textContent = text || ''; }
+  function canSend() { return current && current.can_send && current.today !== 'already_sent' && (current.today !== 'uncertain' || resend.checked); }
+  function render(p) {
+    current = p;
+    q('.rm-name').textContent = p.name;
+    q('.rm-loading').hidden = true;
+    if (p.refusal) { q('.rm-preview').hidden = true; waLink.hidden = true; sendBtn.disabled = true; outcome(p.refusal, 'bad'); return; }
+    q('.rm-preview').hidden = false;
+    q('.rm-to').textContent = p.recipient || 'No contact saved';
+    q('.rm-channel').textContent = p.channel_name || '—';
+    q('.rm-amount').textContent = p.amount;
+    q('.rm-message').textContent = p.message;
+    show(q('.rm-problem'), p.problem);
+    show(q('.rm-today'), p.today === 'already_sent' ? 'A reminder was already sent to this customer today. It will not be sent again today.'
+                       : p.today === 'uncertain' ? 'An earlier reminder today may have gone through (the connection broke while sending).' : '');
+    q('.rm-resend-box').hidden = p.today !== 'uncertain'; resend.checked = false;
+    waLink.hidden = !p.whatsapp_link; if (p.whatsapp_link) waLink.href = p.whatsapp_link;
+    sendBtn.disabled = !canSend();
+  }
+  resend.addEventListener('change', () => { sendBtn.disabled = !canSend(); });
+  window.sendReminder = async function(did) {
+    current = null; sending = false; outcome('');
+    q('.rm-name').textContent = ''; q('.rm-loading').hidden = false; q('.rm-loading').textContent = 'Loading preview…';
+    q('.rm-preview').hidden = true; waLink.hidden = true; sendBtn.disabled = true;
+    sendBtn.querySelector('span').textContent = 'Send reminder';
+    bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    try {
+      const r = await fetch(`/debtors/${did}/reminder-preview`, {credentials: 'same-origin'});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'The preview could not be loaded.');
+      render(d);
+    } catch (e) { q('.rm-loading').textContent = e.message || 'The preview could not be loaded. Check your connection and try again.'; }
+  };
+  sendBtn.addEventListener('click', async function () {
+    if (!canSend() || sending) return;
+    sending = true; sendBtn.disabled = true; sendBtn.querySelector('span').textContent = 'Sending…'; outcome('Sending…');
+    try {
+      const r = await fetch(`/debtors/${current.debtor_id}/send`, {method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({token: current.token, confirm_resend: resend.checked})});
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 409 && d.preview) { render(d.preview); outcome('The reminder changed since the preview (for example a payment was recorded). Check it, then send.', 'bad'); return; }
+      if (d.ok) { outcome('Sent. ' + d.msg, 'ok'); sendBtn.querySelector('span').textContent = 'Sent'; current.today = 'already_sent'; return; }
+      outcome((d.status === 'uncertain' ? 'Not sure if it was sent. ' : 'Not sent. ') + (d.msg || 'Please try again.'), 'bad');
+      if (d.status === 'failed') { sendBtn.disabled = false; sendBtn.querySelector('span').textContent = 'Try again'; }
+      else { sendBtn.querySelector('span').textContent = 'Send reminder'; }
+    } catch (e) {
+      outcome('Could not reach AutoStack. Check your connection, then open the preview again.', 'bad');
+    } finally { sending = false; }
+  });
+  waLink.addEventListener('click', function () {
+    if (!current) return;
+    fetch(`/debtors/${current.debtor_id}/whatsapp-opened`, {method: 'POST', credentials: 'same-origin'}).catch(() => {});
+    outcome('WhatsApp opened with the message ready. Press send in WhatsApp. AutoStack logs this as opened, not sent, because it cannot see WhatsApp.', 'ok');
+  });
+})();
 
 (function(){
   const inp       = document.getElementById('debtorSearch');
@@ -361,6 +458,7 @@ function sendReminder(did, btn) {
   window.sendSelected = async function(){
     const checked = [...list.querySelectorAll('li')].filter(li => li.querySelector('.row-cb')?.checked);
     if(!checked.length) return;
+    if(!confirm(`Send payment reminders to ${checked.length} customer(s)? Each goes to that customer's own email or phone. Anyone already reminded today is skipped.`)) return;
     selBtn.disabled = true;
     status.textContent = '';
     let sent = 0, failed = 0;
@@ -370,10 +468,10 @@ function sendReminder(did, btn) {
       const sp   = li.querySelector('.row-status');
       sp.innerHTML = '<i class="bi bi-hourglass-split text-muted"></i>';
       try {
-        const r = await fetch(`/debtors/${did}/send`, {method:'POST', headers:{'Content-Type':'application/json'}});
+        const r = await fetch(`/debtors/${did}/send`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({bulk: true})});
         const d = await r.json();
         if(d.ok){ sent++;  sp.innerHTML = '<i class="bi bi-check-circle-fill text-success"></i>'; }
-        else    { failed++; sp.innerHTML = `<i class="bi bi-x-circle-fill text-danger" title="${d.msg}"></i>`; }
+        else    { failed++; sp.innerHTML = '<i class="bi bi-x-circle-fill text-danger"></i>'; sp.querySelector('i').title = d.msg || ''; }
       } catch(e){ failed++; sp.innerHTML = '<i class="bi bi-x-circle-fill text-danger"></i>'; }
     }
     selBtn.disabled = false;

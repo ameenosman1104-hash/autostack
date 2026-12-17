@@ -412,6 +412,20 @@ def debt_waiver_schema_present(conn):
     return names == len(DEBT_WAIVER_TRIGGERS) + 1 and "total_waived" in columns
 
 
+NOTIFICATION_LOG_COLUMNS = (("channel", "TEXT DEFAULT NULL"), ("source", "TEXT DEFAULT NULL"),
+                            ("outcome", "TEXT DEFAULT NULL"), ("detail", "TEXT DEFAULT NULL"),
+                            ("provider", "TEXT DEFAULT NULL"))
+
+
+def ensure_notification_log_schema(conn):
+    """Additive only: extra columns for the Notification Log (channel, manual or automatic, outcome, reason).
+    Existing log rows are not changed; their missing values are worked out when the log is shown."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(notification_log)")}
+    for name, kind in NOTIFICATION_LOG_COLUMNS:
+        if name not in cols:
+            conn.execute(f"ALTER TABLE notification_log ADD COLUMN {name} {kind}")
+
+
 def ensure_debt_waiver_schema(conn):
     """Additive only: a new table, a new column defaulting to 0 and guard triggers. Existing rows are not changed."""
     if "total_waived" not in {r[1] for r in conn.execute("PRAGMA table_info(debtors)")}:
@@ -1249,6 +1263,12 @@ def migrate_tenant_db(tenant_id, db_path):
         except Exception as e:
             conn.rollback()
             raise RuntimeError(f"Debt waiver schema failed: {e}")
+
+        try:
+            ensure_notification_log_schema(conn)
+        except Exception as e:
+            conn.rollback()
+            raise RuntimeError(f"Notification log schema failed: {e}")
 
         if conn.execute("PRAGMA foreign_key_check").fetchall():
             raise RuntimeError("Foreign key violations; migration rolled back")
