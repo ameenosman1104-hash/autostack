@@ -604,11 +604,12 @@
           <div class="alert-subject small mb-1"></div>
           <pre class="alert-message"></pre>
         </div>
+        <div class="alert-readiness small mb-2" id="alertReadiness" hidden></div>
         <div class="alert-outcome" role="status" aria-live="polite"></div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
-        <button type="button" class="btn btn-primary alert-confirm" disabled><i class="bi bi-send me-1"></i><span>Confirm &amp; Send</span></button>
+        <button type="button" class="btn btn-primary alert-confirm" aria-describedby="alertReadiness" disabled><i class="bi bi-send me-1"></i><span>Confirm &amp; Send</span></button>
       </div>
     </div>
   </div>
@@ -619,6 +620,7 @@
 .alert-menu .dropdown-item:hover, .alert-menu .dropdown-item:focus {background:var(--bg-tertiary);color:var(--accent-primary)}
 .alert-menu .dropdown-header {color:var(--text-secondary, #94a3b8)}
 .alert-menu .dropdown-divider {border-color:var(--bg-tertiary)}
+#alertModal .alert-readiness.bad {color:#f87171} #alertModal .alert-readiness.warn {color:#fbbf24}
 #alertModal .alert-facts {display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1rem;margin-bottom:.75rem}
 #alertModal .alert-facts dt {color:var(--text-secondary, #94a3b8);font-weight:600}
 #alertModal .alert-facts dd {margin:0}
@@ -672,8 +674,18 @@
     var att = q('.alert-attachment'); att.hidden = !p.attachment; att.querySelector('span').textContent = p.attachment || '';
     q('.alert-subject').textContent = p.empty ? '' : 'Subject: ' + p.subject;
     q('.alert-message').textContent = p.empty ? p.empty_reason : p.message;
+    // Say why Confirm & Send is off, or which channel will be skipped when only one of two can be used.
+    var ready = p.channels.filter(function (c) {return c.ready;});
+    var notReady = p.channels.filter(function (c) {return !c.ready;});
+    var why = notReady.map(function (c) {return c.name + ': ' + (c.problem || 'not set up.');}).join(' ');
+    var readiness = q('.alert-readiness'), text = '', cls = '';
+    if (!p.empty && !p.can_send) {
+      text = 'Confirm & Send is off because no delivery method is ready. ' + why + ' Fix this in Settings.'; cls = 'bad';
+    } else if (!p.empty && notReady.length) {
+      text = 'Only ' + ready.map(function (c) {return c.name;}).join(' and ') + ' will be sent. ' + why; cls = 'warn';
+    }
+    readiness.hidden = !text; readiness.textContent = text; readiness.className = 'alert-readiness small mb-2' + (cls ? ' ' + cls : '');
     if (p.empty) outcome(p.empty_reason);
-    else if (!p.can_send) outcome('Nothing can be sent until a delivery method is set up in Settings.', 'bad');
   }
   async function readJson(r) {return r.json().catch(function () {return {};});}
   async function open(type) {

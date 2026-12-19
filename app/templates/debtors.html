@@ -282,12 +282,13 @@
             <label class="form-check-label small" for="rmResend">I checked: the customer did not get the earlier reminder. Send it again.</label>
           </div>
         </div>
+        <ul class="rm-reasons small mb-2" id="rmReasons" hidden></ul>
         <div class="rm-outcome small" role="status"></div>
       </div>
       <div class="modal-footer flex-wrap gap-2">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-        <a class="btn btn-success rm-whatsapp" target="_blank" rel="noopener" hidden><i class="bi bi-whatsapp me-1"></i>Open in WhatsApp</a>
-        <button type="button" class="btn btn-primary rm-send" disabled><i class="bi bi-send me-1"></i><span>Send reminder</span></button>
+        <a class="btn btn-success rm-whatsapp disabled" target="_blank" rel="noopener" role="button" aria-disabled="true" tabindex="-1" aria-describedby="rmReasons"><i class="bi bi-whatsapp me-1"></i>Open in WhatsApp</a>
+        <button type="button" class="btn btn-primary rm-send" aria-describedby="rmReasons" disabled><i class="bi bi-send me-1"></i><span>Send reminder</span></button>
       </div>
     </div>
   </div>
@@ -297,6 +298,7 @@
 #reminderModal .rm-facts dt {font-weight:600;color:var(--text-secondary, #94a3b8)}
 #reminderModal .rm-facts dd {margin:0;word-break:break-word}
 #reminderModal .rm-message {white-space:pre-wrap;word-break:break-word;font-size:.85rem;background:var(--bg-secondary, #1e293b);padding:.75rem;border-radius:6px;max-height:40vh;overflow:auto}
+#reminderModal .rm-reasons {padding-left:1.1rem;color:#fbbf24}
 #reminderModal .rm-outcome.ok {color:#16a34a} #reminderModal .rm-outcome.bad {color:#dc2626}
 </style>
 
@@ -315,28 +317,50 @@
   function outcome(text, cls) { const o = q('.rm-outcome'); o.textContent = text || ''; o.className = 'rm-outcome small' + (cls ? ' ' + cls : ''); }
   function show(el, text) { el.hidden = !text; el.textContent = text || ''; }
   function canSend() { return current && current.can_send && current.today !== 'already_sent' && (current.today !== 'uncertain' || resend.checked); }
+  function sendReason(p) {
+    if (!p) return '';
+    if (p.refusal) return p.refusal;
+    if (!p.can_send) return p.problem || 'This reminder cannot be sent.';
+    if (p.today === 'already_sent') return 'A reminder was already sent to this customer today.';
+    if (p.today === 'uncertain' && !resend.checked) return 'Tick the box below the message if you checked that the earlier reminder did not arrive.';
+    return '';
+  }
+  // Disabled buttons always say why. The server checks the same things again before anything is sent.
+  function explain() {
+    const list = q('.rm-reasons'); list.replaceChildren();
+    const send = sendReason(current);
+    const wa = !current ? '' : current.refusal ? '' : current.whatsapp_link ? '' : 'No valid phone number is saved for this customer.';
+    if (send) { const li = document.createElement('li'); li.textContent = 'Send reminder is off: ' + send; list.append(li); }
+    if (wa) { const li = document.createElement('li'); li.textContent = 'Open in WhatsApp is off: ' + wa; list.append(li); }
+    list.hidden = !list.children.length;
+    sendBtn.disabled = !canSend() || sending;
+  }
+  function setWhatsapp(link) {
+    if (link) { waLink.href = link; waLink.classList.remove('disabled'); waLink.removeAttribute('aria-disabled'); waLink.removeAttribute('tabindex'); }
+    else { waLink.removeAttribute('href'); waLink.classList.add('disabled'); waLink.setAttribute('aria-disabled', 'true'); waLink.setAttribute('tabindex', '-1'); }
+  }
   function render(p) {
     current = p;
     q('.rm-name').textContent = p.name;
     q('.rm-loading').hidden = true;
-    if (p.refusal) { q('.rm-preview').hidden = true; waLink.hidden = true; sendBtn.disabled = true; outcome(p.refusal, 'bad'); return; }
+    if (p.refusal) { q('.rm-preview').hidden = true; setWhatsapp(null); explain(); return; }
     q('.rm-preview').hidden = false;
     q('.rm-to').textContent = p.recipient || 'No contact saved';
     q('.rm-channel').textContent = p.channel_name || '—';
     q('.rm-amount').textContent = p.amount;
     q('.rm-message').textContent = p.message;
-    show(q('.rm-problem'), p.problem);
+    show(q('.rm-problem'), '');                         // the reason is listed with the buttons below
     show(q('.rm-today'), p.today === 'already_sent' ? 'A reminder was already sent to this customer today. It will not be sent again today.'
                        : p.today === 'uncertain' ? 'An earlier reminder today may have gone through (the connection broke while sending).' : '');
     q('.rm-resend-box').hidden = p.today !== 'uncertain'; resend.checked = false;
-    waLink.hidden = !p.whatsapp_link; if (p.whatsapp_link) waLink.href = p.whatsapp_link;
-    sendBtn.disabled = !canSend();
+    setWhatsapp(p.whatsapp_link);
+    explain();
   }
-  resend.addEventListener('change', () => { sendBtn.disabled = !canSend(); });
+  resend.addEventListener('change', explain);
   window.sendReminder = async function(did) {
     current = null; sending = false; outcome('');
     q('.rm-name').textContent = ''; q('.rm-loading').hidden = false; q('.rm-loading').textContent = 'Loading preview…';
-    q('.rm-preview').hidden = true; waLink.hidden = true; sendBtn.disabled = true;
+    q('.rm-preview').hidden = true; setWhatsapp(null); sendBtn.disabled = true; q('.rm-reasons').hidden = true;
     sendBtn.querySelector('span').textContent = 'Send reminder';
     bootstrap.Modal.getOrCreateInstance(modalEl).show();
     try {
@@ -355,7 +379,7 @@
         body: JSON.stringify({token: current.token, confirm_resend: resend.checked})});
       const d = await r.json().catch(() => ({}));
       if (r.status === 409 && d.preview) { render(d.preview); outcome('The reminder changed since the preview (for example a payment was recorded). Check it, then send.', 'bad'); return; }
-      if (d.ok) { outcome('Sent. ' + d.msg, 'ok'); sendBtn.querySelector('span').textContent = 'Sent'; current.today = 'already_sent'; return; }
+      if (d.ok) { outcome('Sent. ' + d.msg, 'ok'); sendBtn.querySelector('span').textContent = 'Sent'; current.today = 'already_sent'; sending = false; explain(); return; }
       outcome((d.status === 'uncertain' ? 'Not sure if it was sent. ' : 'Not sent. ') + (d.msg || 'Please try again.'), 'bad');
       if (d.status === 'failed') { sendBtn.disabled = false; sendBtn.querySelector('span').textContent = 'Try again'; }
       else { sendBtn.querySelector('span').textContent = 'Send reminder'; }
@@ -363,8 +387,8 @@
       outcome('Could not reach AutoStack. Check your connection, then open the preview again.', 'bad');
     } finally { sending = false; }
   });
-  waLink.addEventListener('click', function () {
-    if (!current) return;
+  waLink.addEventListener('click', function (e) {
+    if (!current || waLink.classList.contains('disabled')) { e.preventDefault(); return; }
     fetch(`/debtors/${current.debtor_id}/whatsapp-opened`, {method: 'POST', credentials: 'same-origin'}).catch(() => {});
     outcome('WhatsApp opened with the message ready. Press send in WhatsApp. AutoStack logs this as opened, not sent, because it cannot see WhatsApp.', 'ok');
   });
