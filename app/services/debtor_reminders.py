@@ -17,7 +17,9 @@ from app.services.debt_notifier import _build_message, _extract_email
 from app.tenant_db import (calculate_next_reminder, get_conn, get_debtor, get_setting, log_notification,
                            outstanding_balance, update_debtor)
 
-CHANNEL_NAMES = {"email": "Email", "whatsapp": "WhatsApp (CallMeBot)", "sms": "SMS"}
+CHANNEL_NAMES = {"email": "Email", "whatsapp": "WhatsApp (send it yourself)", "sms": "SMS"}
+WHATSAPP_BY_HAND = ("This customer prefers WhatsApp. AutoStack does not send WhatsApp reminders automatically yet: "
+                    "use Open in WhatsApp to send it yourself.")
 CLOSED_STATUSES = {"CANCELLED", "WRITTEN_OFF"}
 CANCELLED_MESSAGE = "This debt was cancelled, so no reminder is sent."
 CLOSED_MESSAGE = "This debt is paid or written off, so no reminder is sent."
@@ -55,11 +57,9 @@ def refusal(debtor):
 def _contact(tid, debtor):
     """(channel, recipient, problem) for this debtor's chosen contact method."""
     method = debtor.get("notify_method") or "email"
-    if method == "whatsapp":
+    if method == "whatsapp":                           # the preference is kept for the official WhatsApp service
         phone = (debtor.get("phone") or "").strip()
-        problem = None if phone else f"No phone number is saved for {debtor['name']}."
-        if not problem and not get_setting(tid, "callmebot_api_key", "").strip():
-            problem = "WhatsApp sending is not set up. Use Open in WhatsApp to send it yourself."
+        problem = WHATSAPP_BY_HAND if phone else f"No phone number is saved for {debtor['name']}."
         return "whatsapp", phone, problem
     if method == "sms":
         phone = (debtor.get("phone") or "").strip()
@@ -123,9 +123,10 @@ def _deliver(tid, debtor, channel, recipient, subject, message):
     try:
         if channel == "email":
             return delivery.send_email(tid, [recipient], subject, message)
-        ok, msg = (debt_notifier._via_whatsapp if channel == "whatsapp" else debt_notifier._via_sms)(tid, debtor, message)
-        return delivery.outcome(delivery.ACCEPTED if ok else delivery.FAILED, msg,
-                                "callmebot" if channel == "whatsapp" else "sms")
+        if channel == "sms":
+            ok, msg = debt_notifier._via_sms(tid, debtor, message)
+            return delivery.outcome(delivery.ACCEPTED if ok else delivery.FAILED, msg, "sms")
+        return delivery.outcome(delivery.FAILED, WHATSAPP_BY_HAND)      # never sent automatically
     except Exception as exc:
         return delivery.outcome(delivery.FAILED, f"{type(exc).__name__}: could not send.")
 

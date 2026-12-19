@@ -417,6 +417,11 @@ NOTIFICATION_LOG_COLUMNS = (("channel", "TEXT DEFAULT NULL"), ("source", "TEXT D
                             ("provider", "TEXT DEFAULT NULL"))
 
 
+def notification_log_schema_present(conn):
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(notification_log)")}
+    return all(name in cols for name, _ in NOTIFICATION_LOG_COLUMNS)
+
+
 def ensure_notification_log_schema(conn):
     """Additive only: extra columns for the Notification Log (channel, manual or automatic, outcome, reason).
     Existing log rows are not changed; their missing values are worked out when the log is shown."""
@@ -442,14 +447,16 @@ def migrate_tenant_db(tenant_id, db_path):
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(db_path, timeout=MIGRATION_BUSY_TIMEOUT_SECONDS)
         # Current databases take neither a write lock nor a backup.
-        if get_schema_version(conn) >= LATEST_SCHEMA_VERSION and debt_waiver_schema_present(conn):
+        if (get_schema_version(conn) >= LATEST_SCHEMA_VERSION and debt_waiver_schema_present(conn)
+                and notification_log_schema_present(conn)):
             return None
 
         # Table rebuilds need FK enforcement off before BEGIN; the FK check below still runs before commit.
         conn.execute("PRAGMA foreign_keys = OFF")
         conn.execute("BEGIN IMMEDIATE")
         # Another worker may have finished the upgrade while this one waited for the lock.
-        if get_schema_version(conn) >= LATEST_SCHEMA_VERSION and debt_waiver_schema_present(conn):
+        if (get_schema_version(conn) >= LATEST_SCHEMA_VERSION and debt_waiver_schema_present(conn)
+                and notification_log_schema_present(conn)):
             conn.rollback()
             return None
         has_tables = conn.execute(

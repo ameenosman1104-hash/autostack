@@ -8,7 +8,19 @@ import sqlite3
 from datetime import datetime, date
 from app.tenant_db import (get_conn, get_debtor, get_all_debtors, get_setting,
                            calculate_next_reminder, log_notification, shop_today)
-from app.services.debt_notifier import send_reminder
+
+
+def send_reminder(tid, debtor):
+    """Send through the same path as a manual reminder (closed-debt check, recipient check, once a day per
+    customer, Notification Log). Returns (True/False, message), or (None, message) when it was skipped."""
+    from app.services import debtor_reminders
+    try:
+        result = debtor_reminders.send(tid, debtor["id"], source="batch")
+    except (debtor_reminders.ReminderError, debtor_reminders.NotFound) as exc:
+        return None, str(exc)
+    if result["status"] in ("already_sent", "already_uncertain", "in_progress"):
+        return None, result["msg"]
+    return result["ok"], result["msg"]
 
 
 def check_and_send_reminders(tid):
@@ -82,14 +94,9 @@ def check_and_send_reminders(tid):
 
                 # Send the reminder
                 ok, msg = send_reminder(tid, debtor)
-                try:
-                    log_notification(tid, f"Payment reminder — {debtor.get('name', '')}",
-                                     debtor.get("email") or debtor.get("phone") or "", "Payment reminder",
-                                     "SUCCESS" if ok else f"FAILED: {msg}",
-                                     channel=debtor.get("notify_method") or "email", source="batch",
-                                     outcome="accepted" if ok else "failed", detail=None if ok else msg)
-                except Exception as e:
-                    stats["errors"].append(f"Debtor {debtor['id']}: log failed: {e}")
+                if ok is None:                         # refused or already reminded today: nothing sent, nothing recorded
+                    stats["skipped"] += 1
+                    continue
 
                 # Record attempt in dispatch ledger
                 conn = get_conn(tid)

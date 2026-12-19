@@ -46,8 +46,9 @@ def send_reminder(tid, debtor):
         return _via_email(tid, debtor, message)
     elif method == "sms":
         return _via_sms(tid, debtor, message)
-    elif method == "whatsapp":
-        return _via_whatsapp(tid, debtor, message)
+    elif method == "whatsapp":                 # not sent automatically; the owner sends it from WhatsApp by hand
+        return False, ("This customer prefers WhatsApp. AutoStack does not send WhatsApp reminders automatically "
+                       "yet: use Open in WhatsApp to send it yourself.")
     return False, f"Unknown method: {method}"
 
 
@@ -83,22 +84,5 @@ def _via_sms(tid, debtor, message):
         client = Client(sid, token)
         result = client.messages.create(body=message, from_=from_no, to=phone)
         return True, f"SMS sent (SID: {result.sid})"
-    except Exception as e:
-        return False, str(e)
-
-
-def _via_whatsapp(tid, debtor, message):
-    try:
-        import requests, urllib.parse
-        api_key = get_setting(tid, "callmebot_api_key", "")
-        phone   = debtor.get("phone", "").strip().replace("+", "").replace(" ", "")
-        if not api_key: return False, "CallMeBot API key not set."
-        if not phone:   return False, f"No phone for {debtor['name']}."
-        encoded = urllib.parse.quote(message)
-        url  = f"https://api.callmebot.com/whatsapp.php?phone={phone}&text={encoded}&apikey={api_key}"
-        resp = requests.get(url, timeout=15)
-        if resp.status_code == 200 and "Message Sent" in resp.text:
-            return True, "WhatsApp sent"
-        return False, f"CallMeBot error: {resp.text[:100]}"
     except Exception as e:
         return False, str(e)

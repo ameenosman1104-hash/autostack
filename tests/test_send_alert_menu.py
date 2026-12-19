@@ -325,13 +325,20 @@ def test_customer_contacts_are_checked_too(shop):
 
 
 def test_each_shop_sees_and_sends_only_its_own_data(shop, outbox):
+    # make_admin() sets a new password hash, which signs out sessions started earlier (password-change protection),
+    # so the shop becomes an admin before its first signed-in request.
+    make_admin()
     add_other_shop()
-    configure(tid=OTHER, recipients="other@othershop.test"); seed(OTHER, prefix="Z-")
+    configure(tid=OTHER, recipients="other@othershop.test", phone="+27 71 999 8888"); seed(OTHER, prefix="Z-")
     p = preview(shop, "all")
     assert "Z-" not in p["message"] and "other@othershop.test" not in str(p["channels"])
+    send(shop, "all", p["token"])                                        # what is sent is this shop's only
+    assert sorted(to for to, _ in outbox.emails) == ["manager@shop.test", "owner@shop.test"]
+    assert all("Z-" not in m.get_payload()[0].get_payload(decode=True).decode() for _, m in outbox.emails)
+    assert [params["phone"] for _, params in outbox.whatsapp] == ["27612345678"]
+    assert all("Z-" not in params["text"] for _, params in outbox.whatsapp)
     with shop.session_transaction() as session:
         session["impersonate_id"] = OTHER                                # admin working in the other shop
-    make_admin()
     other = preview(shop, "debtors")
     assert "Z-Overdue Owen" in other["message"] and "Recent Rita - " not in other["message"].replace("Z-Recent Rita", "")
 

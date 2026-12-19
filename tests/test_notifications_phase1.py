@@ -371,3 +371,102 @@ def test_settings_reminder_preview_and_log_in_a_browser(live, outbox, viewport):
         assert page.evaluate("document.documentElement.scrollWidth") <= viewport["width"] + 1
         assert not errors, errors
         browser.close()
+
+
+# ── Final checks before release ─────────────────────────────────────────────
+
+def test_a_shop_that_is_not_admin_cannot_switch_to_another_shop(shop, outbox):
+    add_other_shop(); configure(tid=OTHER, recipients="other@othershop.test"); seed(OTHER, prefix="Z-")
+    with shop.session_transaction() as session:
+        session["impersonate_id"] = OTHER                                # ignored: this shop is not an admin
+    p = preview(shop, "all")
+    assert "Z-" not in p["message"] and "other@othershop.test" not in str(p["channels"])
+    send(shop, "all", p["token"])
+    assert "other@othershop.test" not in [to for to, _ in outbox.emails]
+    assert all("Z-" not in m.get_payload()[0].get_payload(decode=True).decode() for _, m in outbox.emails)
+
+
+def whatsapp_customer():
+    conn = get_conn(TID)
+    conn.execute("UPDATE debtors SET notify_method='whatsapp' WHERE name='Overdue Owen'")
+    conn.commit(); conn.close()
+    return debtor_id("Overdue Owen")
+
+
+def test_whatsapp_customers_are_never_sent_reminders_automatically(shop, outbox):
+    did = whatsapp_customer()
+    p = shop.get(f"/debtors/{did}/reminder-preview").json
+    assert p["channel"] == "whatsapp" and not p["can_send"] and "Open in WhatsApp" in p["problem"]
+    assert p["whatsapp_link"].startswith("https://wa.me/27821112222")
+    response = shop.post(f"/debtors/{did}/send", json={}).json
+    assert response["ok"] is False and "Open in WhatsApp" in response["msg"]
+    from app.services.debt_notifier import send_reminder
+    ok, msg = send_reminder(TID, get_debtor(TID, did))                       # the older sending path refuses too
+    assert ok is False and "Open in WhatsApp" in msg
+    assert not outbox.whatsapp and not outbox.emails
+    assert get_debtor(TID, did)["notify_method"] == "whatsapp"               # the customer's preference is kept
+    assert shop.post(f"/debtors/{did}/whatsapp-opened").json["ok"]
+
+
+def run_batch():
+    from app.reminder_scheduler import check_and_send_reminders
+    save_setting(TID, "reminders_enabled", "1")
+    return check_and_send_reminders(TID)
+
+
+def test_batch_reminders_use_the_same_safeguards(shop, outbox):
+    conn = get_conn(TID)
+    rows = [("Cancelled Carl", "carl@customer.test", "", "email"), ("Waived Wendy", "wendy@customer.test", "", "email"),
+            ("No Email Nick", "", "", "email"), ("Whatsapp Wanda", "", "+27 83 555 0000", "whatsapp")]
+    for name, mail, phone, method in rows:
+        conn.execute("""INSERT INTO debtors (name, email, phone, amount_owed, date_of_purchase, notify_method)
+                        VALUES (?,?,?,?,?,?)""", (name, mail, phone, 400, "2026-01-05", method))
+    conn.commit(); conn.close()
+    from app.tenant_db import cancel_debtor
+    cancel_debtor(TID, debtor_id("Cancelled Carl"), "Entered twice", "owner")
+    waive_debt(TID, debtor_id("Waived Wendy"), 400, "bad_debt", "Customer left town", "owner", "waiver-key-3")
+    first = run_batch()
+    assert [to for to, _ in outbox.emails] == ["owen@customer.test"]          # only the open, due, emailable debt
+    assert first["sent"] == 1 and not outbox.whatsapp
+    again = run_batch()                                                      # same day: nothing sent twice
+    assert again["sent"] == 0 and len(outbox.emails) == 1
+    manual = shop.post(f"/debtors/{debtor_id('Overdue Owen')}/send", json={"bulk": True}).json
+    assert manual["status"] == "already_sent" and len(outbox.emails) == 1    # "Send selected" is guarded too
+    rows = log_rows("Payment reminder")
+    assert [(r["recipient"], r["source"], r["outcome"]) for r in rows] == [("owen@customer.test", "batch", "accepted")]
+
+
+def test_log_migration_keeps_every_record_and_can_run_again(app, auth_headers):
+    import sqlite3
+    from app.db_migrations import migrate_tenant_db
+    from app.tenant_db import _db_path, log_notification
+    conn = get_conn(TID); conn.close()
+    path = _db_path(TID)
+    raw = sqlite3.connect(path)                                              # make it look like a live database today
+    raw.executescript("""
+        CREATE TABLE old_log (id INTEGER PRIMARY KEY AUTOINCREMENT, notification_type TEXT, recipient TEXT,
+                              message TEXT, status TEXT, created_at TEXT DEFAULT (datetime('now')));
+        DROP TABLE notification_log;
+        ALTER TABLE old_log RENAME TO notification_log;
+        INSERT INTO notification_log (notification_type, recipient, message, status, created_at) VALUES
+          ('inventory_alert', '', '3 items', 'FAILED: Sender email not configured', '2026-11-01 08:00:00'),
+          ('Low stock alert (Email)', 'owner@shop.test', 'Low stock', 'SUCCESS', '2026-11-02 08:00:00'),
+          ('debtor_import', 'added=1', 'Import', 'success', '2026-11-03 08:00:00');""")
+    raw.commit()
+    before = raw.execute("SELECT * FROM notification_log ORDER BY id").fetchall()
+    raw.close()
+    assert migrate_tenant_db(TID, path) is not None                          # upgraded, with a backup first
+    assert migrate_tenant_db(TID, path) is None                              # already done: nothing changes
+    raw = sqlite3.connect(path)
+    columns = [r[1] for r in raw.execute("PRAGMA table_info(notification_log)")]
+    after = raw.execute("SELECT id, notification_type, recipient, message, status, created_at FROM notification_log "
+                        "ORDER BY id").fetchall()
+    new_values = raw.execute("SELECT channel, source, outcome, detail, provider FROM notification_log").fetchall()
+    raw.close()
+    assert after == before                                                   # every old record exactly as it was
+    assert set(new_values) == {(None, None, None, None, None)}
+    assert columns == ["id", "notification_type", "recipient", "message", "status", "created_at",
+                       "channel", "source", "outcome", "detail", "provider"]
+    log_notification(TID, "Test message (Email)", "owner@shop.test", "x", "SUCCESS", channel="email",
+                     source="test", outcome="accepted")
+    assert len(get_notification_log(TID)) == 3                               # 2 old notifications + the new one
