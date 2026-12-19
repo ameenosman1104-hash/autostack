@@ -12,6 +12,7 @@ Business WhatsApp goes only to the shop's own WhatsApp number through CallMeBot.
 are never put in a message, result or log.
 """
 import base64
+import calendar
 import re
 import smtplib
 import socket
@@ -130,26 +131,33 @@ def smtp_send(tid, recipients, subject, text, pdf_bytes=None, pdf_name=None):
 
 
 def _gmail_credentials(tid):
-    """Gmail credentials, refreshed when expired. Returns (credentials, problem)."""
-    from app.gmail_oauth import get_gmail_token, save_gmail_token
+    """Gmail credentials, renewed with the refresh token when expired. Returns (credentials, problem). A problem means
+    nothing was handed to Gmail."""
+    from flask import current_app
+    from app.gmail_oauth import GMAIL_SEND, get_gmail_token, update_access_token
     token = get_gmail_token(tid)
     if not token or not token.get("access_token"):
         return None, "Gmail is not connected. Connect Gmail in Settings."
     from google.oauth2.credentials import Credentials
     creds = Credentials(token=token["access_token"], refresh_token=token.get("refresh_token"),
-                        token_uri="https://oauth2.googleapis.com/token")
-    if token.get("expires_at") and token["expires_at"] < int(time.time()) + 60:
-        try:
-            from flask import current_app
-            from google.auth.transport.requests import Request
-            creds = Credentials(token=token["access_token"], refresh_token=token.get("refresh_token"),
-                                token_uri="https://oauth2.googleapis.com/token",
-                                client_id=current_app.config.get("GMAIL_CLIENT_ID"),
-                                client_secret=current_app.config.get("GMAIL_CLIENT_SECRET"))
-            creds.refresh(Request())
-            save_gmail_token(tid, gmail_address(tid), creds.token, creds.refresh_token, 3600)
-        except Exception:
-            return None, "Gmail access has expired. Reconnect Gmail in Settings."
+                        token_uri="https://oauth2.googleapis.com/token", scopes=[GMAIL_SEND],
+                        client_id=current_app.config.get("GMAIL_CLIENT_ID"),
+                        client_secret=current_app.config.get("GMAIL_CLIENT_SECRET"))
+    if token.get("expires_at") and token["expires_at"] > int(time.time()) + 60:
+        return creds, None
+    if not token.get("refresh_token"):
+        return None, "Gmail access has expired. Reconnect Gmail in Settings."
+    from google.auth.exceptions import RefreshError
+    from google.auth.transport.requests import Request
+    try:
+        creds.refresh(Request())
+    except RefreshError:
+        return None, "Gmail access was removed or has expired. Reconnect Gmail in Settings."
+    except Exception:
+        return None, "Could not reach Google to renew Gmail access. Try again later."
+    expires_at = int(calendar.timegm(creds.expiry.utctimetuple())) if creds.expiry else int(time.time()) + 3600
+    new_refresh = creds.refresh_token if creds.refresh_token != token.get("refresh_token") else None
+    update_access_token(tid, token["authorized_email"], creds.token, new_refresh, expires_at)
     return creds, None
 
 

@@ -150,6 +150,11 @@ def _fingerprints(tid):
             "whatsapp": _digest(tid, whatsapp_phone(tid), get_setting(tid, "callmebot_api_key", ""))}
 
 
+def forget_email_test(tid):
+    """The email account changed (Gmail connected or disconnected): automatic sending waits for a new test."""
+    save_setting(tid, "provider_test_email", "")
+
+
 def record_successful_test(tid, channel):
     """Called after a test message was accepted by the provider."""
     prints = _fingerprints(tid)
