@@ -31,7 +31,7 @@ ALERT_DEFAULTS = {
     "debtors": ("weekly", 0, "08:00"), "overdue": ("weekly", 0, "08:00"), "purchase_order": ("weekly", 0, "08:00"),
 }
 ALERT_TIMES = tuple(f"{h:02d}:{m:02d}" for h in range(6, 21) for m in (0, 30) if (h, m) <= (20, 0))
-REMINDER_TIMES = tuple(f"{h:02d}:{m:02d}" for h in range(8, 19) for m in (0, 30) if (h, m) <= (18, 0))
+REMINDER_TIMES = tuple(f"{h:02d}:{m:02d}" for h in range(8, 18) for m in (0, 30))   # 08:00-17:30; none at 18:00
 REMINDER_LAST_HOUR = (18, 0)            # customer reminders are only sent before 18:00
 REPEAT_CHOICES = (7, 14, 30)
 DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT = 20, 1, 100
@@ -100,7 +100,7 @@ def parse_form(tid, form):
                        _key(kind, "frequency"): frequency, _key(kind, "time"): time, _key(kind, "weekday"): weekday})
     time = form.get("auto_reminders_time", "09:00")
     if time not in REMINDER_TIMES:
-        raise ScheduleError("Choose a reminder time between 08:00 and 18:00.")
+        raise ScheduleError("Choose a reminder time between 08:00 and 17:30 (reminders stop at 18:00).")
     repeat = form.get("auto_reminders_repeat_days", "14")
     if repeat not in tuple(str(r) for r in REPEAT_CHOICES):
         raise ScheduleError("Choose how often to remind overdue customers again: every 7, 14 or 30 days.")

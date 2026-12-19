@@ -115,8 +115,9 @@ def test_switching_on_needs_a_passed_test_with_the_saved_details(shop, outbox, c
 
 
 @pytest.mark.parametrize("fields, words", [
-    ({"auto_reminders_time": "07:30"}, "between 08:00 and 18:00"),
-    ({"auto_reminders_time": "18:30"}, "between 08:00 and 18:00"),
+    ({"auto_reminders_time": "07:30"}, "between 08:00 and 17:30"),
+    ({"auto_reminders_time": "18:00"}, "between 08:00 and 17:30"),
+    ({"auto_reminders_time": "18:30"}, "between 08:00 and 17:30"),
     ({"auto_reminders_daily_limit": "0"}, "from 1 to 100"),
     ({"auto_reminders_daily_limit": "101"}, "from 1 to 100"),
     ({"auto_reminders_repeat_days": "3"}, "every 7, 14 or 30 days"),
@@ -474,6 +475,154 @@ def test_the_new_tables_are_added_safely_and_once(app, auth_headers):
     names = {r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     raw.close()
     assert {"scheduled_sends", "contact_consent"} <= names
+
+
+def test_existing_live_databases_get_the_tables_with_a_backup_and_nothing_else_changes(app, auth_headers):
+    """A live shop database at the latest version without the two tables (the state on Render today)."""
+    import os
+    import sqlite3
+    from app.db_migrations import LATEST_SCHEMA_VERSION, get_schema_version, migrate_tenant_db
+    from app.tenant_db import _db_path
+    save_setting(TID, "business_name", "Keep Me"); seed()
+    path = _db_path(TID)
+    raw = sqlite3.connect(path)
+    raw.executescript("DROP TABLE scheduled_sends; DROP TABLE contact_consent;")
+    raw.commit()
+    assert get_schema_version(raw) >= LATEST_SCHEMA_VERSION
+    tables = [r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+    before = {t: raw.execute(f'SELECT * FROM "{t}"').fetchall() for t in tables if t != "sqlite_sequence"}
+    raw.close()
+    backups = os.path.join(os.path.dirname(path), ".backups")
+    old = set(os.listdir(backups)) if os.path.isdir(backups) else set()
+
+    backup = migrate_tenant_db(TID, path)
+    assert backup and os.path.exists(backup) and backup not in old         # verified backup taken first
+    copy = sqlite3.connect(backup)
+    assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert copy.execute("SELECT value FROM settings WHERE key='business_name'").fetchone()[0] == "Keep Me"
+    assert "scheduled_sends" not in {r[0] for r in copy.execute("SELECT name FROM sqlite_master")}   # pre-change copy
+    copy.close()
+    raw = sqlite3.connect(path)
+    assert raw.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert {t: raw.execute(f'SELECT * FROM "{t}"').fetchall() for t in before} == before   # every record unchanged
+    assert raw.execute("SELECT COUNT(*) FROM scheduled_sends").fetchone()[0] == 0
+    assert raw.execute("SELECT COUNT(*) FROM contact_consent").fetchone()[0] == 0          # nobody opted in
+    raw.close()
+    assert migrate_tenant_db(TID, path) is None                         # next start: no lock, no backup
+    assert len(os.listdir(backups)) == len(old) + 1
+    for kind in auto.ALERT_KINDS:                                       # still all off after the upgrade
+        assert not auto.alert_schedule(TID, kind)["enabled"]
+    assert not auto.reminder_schedule(TID)["enabled"]
+
+
+def test_two_processes_starting_together_upgrade_once(app, auth_headers):
+    import os
+    import sqlite3
+    from app.db_migrations import migrate_tenant_db
+    from app.tenant_db import _db_path
+    save_setting(TID, "business_name", "Keep Me")
+    path = _db_path(TID)
+    raw = sqlite3.connect(path)
+    raw.executescript("DROP TABLE scheduled_sends; DROP TABLE contact_consent;")
+    raw.commit(); raw.close()
+    backups = os.path.join(os.path.dirname(path), ".backups")
+    old = len(os.listdir(backups)) if os.path.isdir(backups) else 0
+    start, results, errors = threading.Barrier(4), [], []
+
+    def process():
+        start.wait()
+        try:
+            results.append(migrate_tenant_db(TID, path))
+        except Exception as exc:
+            errors.append(exc)
+    workers = [threading.Thread(target=process) for _ in range(4)]
+    [w.start() for w in workers]; [w.join() for w in workers]
+    assert not errors
+    assert len([r for r in results if r]) == 1 and results.count(None) == 3   # one upgrade, one backup
+    assert len(os.listdir(backups)) == old + 1
+    raw = sqlite3.connect(path)
+    assert raw.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert {"scheduled_sends", "contact_consent"} <= {r[0] for r in raw.execute("SELECT name FROM sqlite_master")}
+    raw.close()
+    assert get_setting(TID, "business_name") == "Keep Me"
+
+
+# ── The grace period never overrides customer rules ────────────────────────
+
+def test_grace_never_reaches_past_six_or_into_sunday(reminders, outbox, clock):
+    agree(reminders, "Overdue Owen")
+    save_setting(TID, "auto_reminders_time", "17:30")
+    clock.set("2026-12-26", "18:00")                                    # Saturday: inside the 2 hours, after 18:00
+    auto.run_due(TID)
+    assert not outbox.emails and runs("reminders")[0]["status"] == "missed"
+    clock.set("2026-12-26", "19:29")
+    auto.run_due(TID)
+    assert not outbox.emails
+    clock.set("2026-12-27", "00:30")                                    # Sunday, still the next morning
+    auto.run_due(TID)
+    clock.set("2026-12-27", "17:35")                                    # Sunday at the chosen time
+    auto.run_due(TID)
+    assert not outbox.emails and [r["slot"] for r in runs("reminders")] == ["2026-12-26"]
+    assert "18:00" not in auto.REMINDER_TIMES and auto.REMINDER_TIMES[-1] == "17:30"
+
+
+def test_a_run_inside_grace_still_stops_at_six(reminders, outbox, clock, monkeypatch):
+    add_customers(3)
+    for i in range(3):
+        agree(reminders, f"Cust {i}")
+    save_setting(TID, "auto_reminders_time", "17:30")
+    clock.set("2026-12-21", "17:59")
+    from app.services import debtor_reminders
+    real = debtor_reminders.send
+
+    def slow_send(*args, **kwargs):                                     # each send takes a minute
+        result = real(*args, **kwargs)
+        clock.now += timedelta(minutes=1)
+        return result
+    monkeypatch.setattr(debtor_reminders, "send", slow_send)
+    auto.run_reminders(TID)
+    assert len(outbox.emails) == 1 and "Stopped at 18:00" in runs("reminders")[0]["detail"]
+
+
+def test_grace_never_skips_consent_or_the_daily_limit(reminders, outbox, clock):
+    add_customers(4)
+    for i in range(3):
+        agree(reminders, f"Cust {i}")                                   # Cust 3 never agreed
+    save_setting(TID, "auto_reminders_daily_limit", "2")
+    clock.set("2026-12-21", "10:55")                                    # late, but inside the 2 hours after 09:00
+    auto.run_due(TID)
+    sent = sorted(to for to, _ in outbox.emails)
+    assert sent == ["c0@customer.test", "c1@customer.test"]             # limit held, oldest first
+    assert "c3@customer.test" not in sent and "owen@customer.test" not in sent
+
+
+# ── Daily sales with no sales ──────────────────────────────────────────────
+
+def test_daily_sales_is_sent_even_with_no_sales_when_switched_on(shop, outbox, clock):
+    tested(shop, "email", "whatsapp")
+    save_form(shop, auto_alert_daily_sales_enabled="1", auto_alert_low_stock_enabled="1")
+    conn = get_conn(TID)
+    assert conn.execute("SELECT COUNT(*) FROM invoices WHERE status='completed' AND DATE(sale_date)='2026-12-21'"
+                        ).fetchone()[0] == 0                            # no sales on the shop's day
+    conn.execute("UPDATE products SET current_stock = 999"); conn.commit(); conn.close()   # no stock to report
+    outbox.emails.clear(); outbox.whatsapp.clear()
+    clock.set("2026-12-21", "19:01")
+    auto.run_due(TID)
+    sales = [m for _, m in outbox.emails if subject(m).startswith("Daily sales")]
+    assert len(sales) == 2 and len(outbox.whatsapp) == 1
+    assert "No completed sales yet today." in sales[0].get_payload()[0].get_payload(decode=True).decode()
+    assert runs("alert:daily_sales")[0]["status"] == "sent"
+    clock.set("2026-12-22", "08:01")
+    auto.run_due(TID)                                                   # low stock: nothing to report, skipped
+    assert not low_stock_mails(outbox) and runs("alert:low_stock")[-1]["status"] == "nothing"
+
+
+def test_daily_sales_stays_off_unless_the_owner_switches_it_on(shop, outbox, clock):
+    tested(shop, "email", "whatsapp")
+    outbox.emails.clear(); outbox.whatsapp.clear()
+    clock.set("2026-12-21", "19:01")
+    auto.run_due(TID)
+    assert not outbox.emails and not outbox.whatsapp and not runs("alert:daily_sales")
 
 
 # ── In Chrome ──────────────────────────────────────────────────────────────
