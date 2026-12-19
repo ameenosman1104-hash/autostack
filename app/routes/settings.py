@@ -44,6 +44,12 @@ def index():
                 flash(f"{exc} Nothing was saved.", "danger")
                 return redirect(url_for("settings.index"))
             templates[field] = "" if text == alert_templates.TEMPLATES[kind]["default"] else text
+        from ..services import auto_notifications
+        try:
+            automatic = auto_notifications.parse_form(tid, request.form)
+        except auto_notifications.ScheduleError as exc:
+            flash(f"{exc} Nothing was saved.", "danger")
+            return redirect(url_for("settings.index"))
         # Handle password clear checkbox
         if request.form.get("clear_email_password") == "1":
             from ..tenant_db import delete_setting
@@ -75,6 +81,21 @@ def index():
                 print(f"[SETTINGS] Saved {key}: {value}")
         for field, text in templates.items():
             save_setting(tid, field, text)
+        # Switching automatic sending on needs a passed test with the details just saved; otherwise it stays off.
+        if automatic:
+            groups = [("alerts", [k for k in automatic if k.startswith("auto_alert_") and k.endswith("_enabled")]),
+                      ("reminders", ["auto_reminders_enabled"])]
+            for name, keys in groups:
+                if not any(automatic[k] == "1" for k in keys):
+                    continue
+                try:
+                    auto_notifications.check_activation(tid, {k: automatic[k] for k in keys})
+                except auto_notifications.ScheduleError as exc:
+                    for k in keys:
+                        automatic[k] = "0"
+                    flash(str(exc), "warning")
+            for key, value in automatic.items():
+                save_setting(tid, key, value)
         from ..tenant_db import get_all_debtors, calculate_next_reminder
         for debtor in get_all_debtors(tid):
             if debtor.get("reminder_mode", "default") == "default":
@@ -91,8 +112,10 @@ def index():
     templates = [{"kind": kind, "field": alert_templates.setting_key(kind), "label": info["label"],
                   "text": alert_templates.saved(tid, kind), "default": info["default"], "required": info["required"]}
                  for kind, info in alert_templates.TEMPLATES.items()]
+    from ..services.auto_notifications import settings_view
     return render_template("settings.html", s=settings, alert_templates=templates,
-                           placeholders=alert_templates.PLACEHOLDERS, test_channels=test_channels(tid))
+                           placeholders=alert_templates.PLACEHOLDERS, test_channels=test_channels(tid),
+                           auto=settings_view(tid))
 
 
 @settings_bp.route("/test-message", methods=["POST"])

@@ -277,6 +277,14 @@
           <div class="rm-today small mb-2" hidden></div>
           <div class="small text-muted mb-1">Message</div>
           <pre class="rm-message"></pre>
+          <div class="rm-consent border rounded p-2 mb-2" hidden>
+            <div class="small fw-semibold">Automatic email reminders</div>
+            <div class="small rm-consent-text mb-2"></div>
+            <div class="d-flex flex-wrap gap-2">
+              <button type="button" class="btn btn-sm btn-outline-success rm-consent-agree">Customer agreed</button>
+              <button type="button" class="btn btn-sm btn-outline-danger rm-consent-withdraw">Withdraw agreement</button>
+            </div>
+          </div>
           <div class="form-check rm-resend-box mb-2" hidden>
             <input type="checkbox" id="rmResend" class="form-check-input">
             <label class="form-check-label small" for="rmResend">I checked: the customer did not get the earlier reminder. Send it again.</label>
@@ -354,8 +362,30 @@
                        : p.today === 'uncertain' ? 'An earlier reminder today may have gone through (the connection broke while sending).' : '');
     q('.rm-resend-box').hidden = p.today !== 'uncertain'; resend.checked = false;
     setWhatsapp(p.whatsapp_link);
+    const box = q('.rm-consent');
+    box.hidden = !p.consent;
+    if (p.consent) {
+      q('.rm-consent-text').textContent = p.consent.text;
+      q('.rm-consent-agree').hidden = p.consent.status === 'given';
+      q('.rm-consent-withdraw').hidden = p.consent.status !== 'given';
+    }
     explain();
   }
+  // Consent is recorded only when the owner says the customer agreed; it can be withdrawn at any time.
+  async function setConsent(action) {
+    if (!current) return;
+    if (action === 'agree' && !confirm('Only continue if ' + current.name + ' agreed to get payment reminders by email at ' + current.recipient + '.')) return;
+    try {
+      const r = await fetch(`/debtors/${current.debtor_id}/consent`, {method: 'POST', credentials: 'same-origin',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: action})});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) { outcome(d.msg || 'Not saved. Please try again.', 'bad'); return; }
+      render(d.preview);
+      outcome(action === 'agree' ? 'Saved: the customer agreed to automatic email reminders.' : 'Saved: agreement withdrawn. No automatic reminders will be sent.', 'ok');
+    } catch (e) { outcome('Not saved: check your connection and try again.', 'bad'); }
+  }
+  q('.rm-consent-agree').addEventListener('click', () => setConsent('agree'));
+  q('.rm-consent-withdraw').addEventListener('click', () => setConsent('withdraw'));
   resend.addEventListener('change', explain);
   window.sendReminder = async function(did) {
     current = null; sending = false; outcome('');

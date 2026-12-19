@@ -1167,6 +1167,29 @@ def send_one(did):
     return jsonify(ok=result["ok"], msg=result["msg"], status=result["status"])
 
 
+@debtors_bp.route("/<int:did>/consent", methods=["POST"])
+@login_required
+def reminder_consent(did):
+    """Record that the customer agreed to, or withdrew from, automatic email reminders. Kept as history."""
+    from ..services import consent, debtor_reminders
+    from ..services.debt_notifier import _extract_email
+    debtor = get_debtor(current_user.tenant_id, did)
+    if not debtor:
+        return jsonify(ok=False, msg="Debtor not found."), 404
+    action = str((request.get_json(silent=True) or {}).get("action", ""))
+    status = {"agree": "given", "withdraw": "withdrawn"}.get(action)
+    if not status:
+        return jsonify(ok=False, msg="Choose agree or withdraw."), 400
+    address = _extract_email(debtor.get("email") or "")
+    try:
+        consent.record(current_user.tenant_id, debtor, "email", status, address,
+                       getattr(current_user, "username", "") or "")
+    except consent.ConsentError as exc:
+        return jsonify(ok=False, msg=str(exc)), 400
+    return jsonify(ok=True, consent=consent.describe(current_user.tenant_id, debtor, address),
+                   preview=debtor_reminders.preview(current_user.tenant_id, did))
+
+
 @debtors_bp.route("/<int:did>/whatsapp-opened", methods=["POST"])
 @login_required
 def whatsapp_opened(did):

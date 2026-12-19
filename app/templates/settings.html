@@ -181,6 +181,48 @@
     </div>
   </div>
 
+  <!-- Automatic notifications (business alerts) -->
+  <input type="hidden" name="auto_settings_present" value="1">
+  <div class="card mb-3" id="automaticNotifications">
+    <div class="card-header"><i class="bi bi-alarm me-2"></i>Automatic notifications</div>
+    <div class="card-body">
+      <p class="small text-muted">Send these alerts by themselves at the time you choose (South African time), to the
+        same addresses, in the same way and with the same wording as Send Alert. All are off until you switch them on.
+        An alert with nothing to report is not sent. If AutoStack was not running at the time, that day's alert is skipped, not sent late.</p>
+      {% if auto.alert_problem %}<div class="alert alert-warning small py-2 auto-problem" id="autoAlertProblem">{{ auto.alert_problem }}</div>{% endif %}
+      {% for a in auto.alerts %}
+      <div class="auto-row border rounded p-2 mb-2" data-kind="{{ a.kind }}">
+        <div class="form-check form-switch mb-2">
+          <input class="form-check-input" type="checkbox" role="switch" name="auto_alert_{{ a.kind }}_enabled" value="1" id="auto-{{ a.kind }}" {% if a.enabled %}checked{% endif %}>
+          <label class="form-check-label fw-semibold" for="auto-{{ a.kind }}">{{ a.label }}</label>
+        </div>
+        <div class="row g-2 align-items-end">
+          <div class="col-6 col-sm-4">
+            <label class="form-label small mb-0" for="freq-{{ a.kind }}">How often</label>
+            <select class="form-select form-select-sm auto-frequency" name="auto_alert_{{ a.kind }}_frequency" id="freq-{{ a.kind }}">
+              <option value="daily" {% if a.frequency == 'daily' %}selected{% endif %}>Daily</option>
+              <option value="weekly" {% if a.frequency == 'weekly' %}selected{% endif %}>Weekly</option>
+            </select>
+          </div>
+          <div class="col-6 col-sm-4 auto-weekday-box" {% if a.frequency != 'weekly' %}hidden{% endif %}>
+            <label class="form-label small mb-0" for="day-{{ a.kind }}">Day</label>
+            <select class="form-select form-select-sm" name="auto_alert_{{ a.kind }}_weekday" id="day-{{ a.kind }}">
+              {% for d in auto.weekdays %}<option value="{{ loop.index0 }}" {% if a.weekday == loop.index0 %}selected{% endif %}>{{ d }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="col-6 col-sm-4">
+            <label class="form-label small mb-0" for="time-{{ a.kind }}">Time</label>
+            <select class="form-select form-select-sm" name="auto_alert_{{ a.kind }}_time" id="time-{{ a.kind }}">
+              {% for t in auto.alert_times %}<option value="{{ t }}" {% if a.time == t %}selected{% endif %}>{{ t }}</option>{% endfor %}
+            </select>
+          </div>
+        </div>
+        {% if a.last %}<div class="small text-muted mt-1 auto-last">Last run {{ a.last.slot }}: {{ a.last.status }}{% if a.last.detail %} — {{ a.last.detail }}{% endif %}</div>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
   <!-- ═══════════════ Debtor Reminders ═══════════════ -->
   <h2 class="settings-section-title" id="debtorReminders"><i class="bi bi-person-lines-fill me-2"></i>Debtor Reminders</h2>
   <p class="text-muted small mb-3">Payment reminders to one customer at a time. Each reminder uses that customer's own
@@ -221,6 +263,49 @@
     </div>
   </div>
 
+  <!-- Automatic debtor reminders -->
+  <div class="card mb-3" id="automaticReminders">
+    <div class="card-header"><i class="bi bi-envelope-check me-2"></i>Automatic reminders</div>
+    <div class="card-body">
+      <div class="form-check form-switch mb-2">
+        <input class="form-check-input" type="checkbox" role="switch" name="auto_reminders_enabled" value="1" id="autoReminders" {% if auto.reminders.enabled %}checked{% endif %}>
+        <label class="form-check-label fw-semibold" for="autoReminders">Send payment reminders automatically</label>
+      </div>
+      <ul class="small text-muted mb-2">
+        <li>By email only, and only to customers who agreed (mark this in each customer's reminder window).</li>
+        <li>When a customer's reminder date arrives, for the amount still owed. Paid, cancelled, written-off and paused debts are left out.</li>
+        <li>Monday to Saturday, between 08:00 and 18:00 (South African time). Never more than once a day per customer.</li>
+      </ul>
+      {% if auto.reminder_problem %}<div class="alert alert-warning small py-2 auto-problem" id="autoReminderProblem">{{ auto.reminder_problem }}</div>{% endif %}
+      <div class="row g-2 mb-2">
+        <div class="col-6 col-sm-4">
+          <label class="form-label small mb-0" for="autoReminderTime">Time</label>
+          <select class="form-select form-select-sm" name="auto_reminders_time" id="autoReminderTime">
+            {% for t in auto.reminder_times %}<option value="{{ t }}" {% if auto.reminders.time == t %}selected{% endif %}>{{ t }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-6 col-sm-4">
+          <label class="form-label small mb-0" for="autoReminderRepeat">If still unpaid, remind again every</label>
+          <select class="form-select form-select-sm" name="auto_reminders_repeat_days" id="autoReminderRepeat">
+            {% for d in auto.repeat_choices %}<option value="{{ d }}" {% if auto.reminders.repeat_days == d %}selected{% endif %}>{{ d }} days</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-12 col-sm-4">
+          <label class="form-label small mb-0" for="autoReminderLimit">Most reminders per day</label>
+          <input type="number" class="form-control form-control-sm" name="auto_reminders_daily_limit" id="autoReminderLimit"
+                 min="{{ auto.min_limit }}" max="{{ auto.max_limit }}" step="1" inputmode="numeric" value="{{ auto.reminders.daily_limit }}" required>
+        </div>
+      </div>
+      <div class="small p-2 rounded auto-forecast" id="autoReminderForecast">
+        <strong>If switched on now:</strong> {{ auto.reminders.eligible }} customer(s) are due a reminder today.
+        {{ auto.reminders.first_day }} would be sent on the first day{% if auto.reminders.backlog %}, and {{ auto.reminders.backlog }} would wait for the following days (oldest first){% endif %}.
+        <div class="text-muted mt-1">Not included: {{ auto.reminders.left_out.not_agreed }} not agreed,
+          {{ auto.reminders.left_out.other_channel }} prefer WhatsApp or SMS (use Open in WhatsApp).</div>
+      </div>
+      {% if auto.reminders.last %}<div class="small text-muted mt-2 auto-last">Last run {{ auto.reminders.last.slot }}: {{ auto.reminders.last.status }}{% if auto.reminders.last.detail %} — {{ auto.reminders.last.detail }}{% endif %}</div>{% endif %}
+    </div>
+  </div>
+
   <button type="submit" class="btn btn-primary px-5">Save Settings</button>
 </form>
 <form method="POST" action="/settings/gmail-oauth/disconnect" id="gmailDisconnectForm" hidden>
@@ -229,6 +314,7 @@
 <style>
 .settings-section-title {font-size:1.15rem;font-weight:700;margin:1.75rem 0 .35rem;padding-top:.75rem;border-top:1px solid var(--border-color, #334155)}
 .placeholder-list {padding-left:1.1rem}
+.auto-forecast {background:var(--bg-secondary, #1e293b)}
 #settingsForm textarea {min-height:5.5rem}
 @media (max-width: 575.98px) { #settingsForm {max-width:100%} .test-row .btn {width:100%} }
 </style>
@@ -363,6 +449,12 @@ document.querySelectorAll('.test-send').forEach(function (btn) {
     } finally {
       setTimeout(function () { btn.disabled = false; }, 3000);
     }
+  });
+});
+
+document.querySelectorAll('.auto-frequency').forEach(function (sel) {
+  sel.addEventListener('change', function () {
+    sel.closest('.auto-row').querySelector('.auto-weekday-box').hidden = sel.value !== 'weekly';
   });
 });
 

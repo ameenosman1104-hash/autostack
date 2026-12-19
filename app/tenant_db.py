@@ -780,12 +780,17 @@ def log_notification(tid, ntype, recipient, message, status, channel=None, sourc
     try:
         conn.execute(
             """INSERT INTO notification_log (notification_type, recipient, message, status, channel, source, outcome,
-               detail, provider) VALUES (?,?,?,?,?,?,?,?,?)""",
+               detail, provider, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
             (ntype, recipient, (message or "")[:1000], status, channel, source, outcome, (detail or "")[:500] or None,
-             provider))
+             provider, _shop_time_module().utc_timestamp()))
         conn.commit()
     finally:
         conn.close()
+
+
+def _shop_time_module():
+    from app.services import shop_time
+    return shop_time
 
 
 NOT_NOTIFICATIONS = ("debtor_import", "product_import")   # import history shares the table but is shown elsewhere

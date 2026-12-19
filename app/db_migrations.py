@@ -417,6 +417,43 @@ NOTIFICATION_LOG_COLUMNS = (("channel", "TEXT DEFAULT NULL"), ("source", "TEXT D
                             ("provider", "TEXT DEFAULT NULL"))
 
 
+SCHEDULE_STATEMENTS = (
+    # One row per automatic send slot. UNIQUE(job, slot) is the claim: only one process can insert it.
+    """CREATE TABLE IF NOT EXISTS scheduled_sends (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job TEXT NOT NULL,
+        slot TEXT NOT NULL,
+        status TEXT NOT NULL,
+        detail TEXT DEFAULT '',
+        claimed_at_utc TEXT NOT NULL,
+        finished_at_utc TEXT DEFAULT NULL,
+        UNIQUE(job, slot))""",
+    "CREATE INDEX IF NOT EXISTS idx_scheduled_sends_slot ON scheduled_sends(slot, job)",
+    # Consent history: every change is a new row; the latest row for a subject and channel is the current answer.
+    """CREATE TABLE IF NOT EXISTS contact_consent (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        subject_type TEXT NOT NULL CHECK (subject_type IN ('customer', 'debtor')),
+        subject_id INTEGER NOT NULL,
+        channel TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('given', 'withdrawn')),
+        address TEXT NOT NULL DEFAULT '',
+        recorded_at_utc TEXT NOT NULL,
+        recorded_by TEXT NOT NULL DEFAULT '')""",
+    "CREATE INDEX IF NOT EXISTS idx_contact_consent_subject ON contact_consent(subject_type, subject_id, channel, id)",
+)
+
+
+def schedule_schema_present(conn):
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    return {"scheduled_sends", "contact_consent"} <= names
+
+
+def ensure_schedule_schema(conn):
+    """Additive only: two new tables. Nothing existing is changed."""
+    for statement in SCHEDULE_STATEMENTS:
+        conn.execute(statement)
+
+
 def notification_log_schema_present(conn):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(notification_log)")}
     return all(name in cols for name, _ in NOTIFICATION_LOG_COLUMNS)
@@ -448,7 +485,7 @@ def migrate_tenant_db(tenant_id, db_path):
         conn = sqlite3.connect(db_path, timeout=MIGRATION_BUSY_TIMEOUT_SECONDS)
         # Current databases take neither a write lock nor a backup.
         if (get_schema_version(conn) >= LATEST_SCHEMA_VERSION and debt_waiver_schema_present(conn)
-                and notification_log_schema_present(conn)):
+                and notification_log_schema_present(conn) and schedule_schema_present(conn)):
             return None
 
         # Table rebuilds need FK enforcement off before BEGIN; the FK check below still runs before commit.
@@ -456,7 +493,7 @@ def migrate_tenant_db(tenant_id, db_path):
         conn.execute("BEGIN IMMEDIATE")
         # Another worker may have finished the upgrade while this one waited for the lock.
         if (get_schema_version(conn) >= LATEST_SCHEMA_VERSION and debt_waiver_schema_present(conn)
-                and notification_log_schema_present(conn)):
+                and notification_log_schema_present(conn) and schedule_schema_present(conn)):
             conn.rollback()
             return None
         has_tables = conn.execute(
@@ -1276,6 +1313,12 @@ def migrate_tenant_db(tenant_id, db_path):
         except Exception as e:
             conn.rollback()
             raise RuntimeError(f"Notification log schema failed: {e}")
+
+        try:
+            ensure_schedule_schema(conn)
+        except Exception as e:
+            conn.rollback()
+            raise RuntimeError(f"Notification schedule schema failed: {e}")
 
         if conn.execute("PRAGMA foreign_key_check").fetchall():
             raise RuntimeError("Foreign key violations; migration rolled back")

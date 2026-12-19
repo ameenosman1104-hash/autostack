@@ -296,10 +296,24 @@ def _ledger(conn):
 
 
 def _now():
-    return datetime.now()
+    """Ledger times are naive UTC (on Render this equals the server clock the older rows used)."""
+    return shop_time.utc_now().replace(tzinfo=None)
 
 
-def _claim(tid, fingerprint, kind, wanted, window=DUPLICATE_WINDOW, allow_after_uncertain=False):
+def _as_shop_time(moment):
+    from datetime import timezone as _tz
+    return moment.replace(tzinfo=_tz.utc).astimezone(shop_time.zone())
+
+
+def _same_shop_day(moment):
+    """True when a ledger time (naive UTC) is on today's date in the shop's timezone."""
+    try:
+        return _as_shop_time(moment).date() == shop_time.utc_now().astimezone(shop_time.zone()).date()
+    except (ValueError, OverflowError):
+        return False
+
+
+def _claim(tid, fingerprint, kind, wanted, window=DUPLICATE_WINDOW, allow_after_uncertain=False, same_day=False):
     """Atomically claim each channel that may send now. Returns ({channel: row id}, {channel: skip result}).
     window=None blocks a repeat for good (the fingerprint itself then carries the day)."""
     conn = get_conn(tid)
@@ -314,7 +328,7 @@ def _claim(tid, fingerprint, kind, wanted, window=DUPLICATE_WINDOW, allow_after_
                                   ORDER BY id DESC LIMIT 1""", (fingerprint, channel)).fetchone()
             if row:
                 updated = datetime.fromisoformat(row["updated_at"])
-                recent = window is None or now - updated < window
+                recent = window is None or now - updated < window or (same_day and _same_shop_day(updated))
                 if row["status"] == "sent" and recent:
                     skipped[channel] = {"status": "already_sent",
                                         "message": f"Already sent at {_clock(updated)}; not sent again."}
@@ -341,9 +355,9 @@ def _claim(tid, fingerprint, kind, wanted, window=DUPLICATE_WINDOW, allow_after_
 
 
 def _clock(moment):
-    """A ledger time (server-local, naive) shown as the shop's time."""
+    """A ledger time (naive UTC) shown as the shop's time."""
     try:
-        return moment.astimezone(shop_time.zone()).strftime("%H:%M")
+        return _as_shop_time(moment).strftime("%H:%M")
     except (ValueError, OverflowError):
         return moment.strftime("%H:%M")
 
@@ -360,7 +374,7 @@ def _finish(tid, row_id, status, detail):
         conn.close()
 
 
-def send(tid, kind, token, source="manual"):
+def send(tid, kind, token, source="manual", skip_channels=()):
     """Send the previewed alert. Refuses when the alert changed since the preview, so what was shown is what goes."""
     current = preview(tid, kind)
     if current["empty"]:
@@ -371,7 +385,11 @@ def send(tid, kind, token, source="manual"):
     ready = [c for c in current["channels"] if c["ready"]]
     if not ready:
         raise AlertError("No delivery method is set up. " + " ".join(c["problem"] or "" for c in current["channels"]))
-    claimed, skipped = _claim(tid, current["token"], kind, [c["channel"] for c in ready])
+    # The same alert content is not sent twice through a channel on the same shop day, manually or automatically.
+    claimed, skipped = _claim(tid, current["token"], kind,
+                              [c["channel"] for c in ready if c["channel"] not in skip_channels], same_day=True)
+    for name in skip_channels:
+        skipped.setdefault(name, {"status": "already_sent", "message": "Already sent in this period; not sent again."})
     results = []
     for chan in current["channels"]:
         name = chan["channel"]
@@ -462,5 +480,8 @@ def send_test(tid, channel):
         result = send_business_whatsapp(tid, text)
     _finish(tid, claimed[channel], result["status"], result["message"])
     log_attempt(tid, f"Test message ({name})", channel, info["recipients"], subject, result, "test")
+    if result["status"] == ACCEPTED:                   # a passed test allows automatic sending with these details
+        from app.services.auto_notifications import record_successful_test
+        record_successful_test(tid, channel)
     return {"channel": channel, "status": result["status"], "ok": result["ok"], "message": result["message"],
             "recipients": info["recipients"]}

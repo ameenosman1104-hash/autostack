@@ -156,3 +156,10 @@ def start_background_sync(app):
     thread = threading.Thread(target=worker, daemon=True)
     thread.start()
     print("[AUTO-SYNC] Background worker started")
+
+    # Automatic notifications run in their own thread so slow sending never holds up imports.
+    try:
+        from .auto_notifications import start_scheduler
+        start_scheduler(app)
+    except Exception as e:
+        print(f"[WARNING] Notification scheduler failed to start: {type(e).__name__}")

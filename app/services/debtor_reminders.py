@@ -42,6 +42,11 @@ def _shop_today(tid):
         conn.close()
 
 
+def _shop_today_date(tid):
+    from datetime import date
+    return date.fromisoformat(_shop_today(tid))
+
+
 def refusal(debtor):
     """Why this debt must not get a reminder, or None."""
     status = str(debtor.get("status") or "").upper()
@@ -98,7 +103,11 @@ def preview(tid, did):
     result = {"debtor_id": debtor["id"], "name": debtor["name"], "refusal": blocked,
               "amount": f"R {outstanding_balance(debtor):,.2f}", "subject": f"Payment Reminder — {business}",
               "message": "", "channel": None, "channel_name": None, "recipient": "", "problem": None,
-              "whatsapp_link": None, "today": None, "can_send": False, "token": ""}
+              "whatsapp_link": None, "today": None, "can_send": False, "token": "", "consent": None}
+    from app.services import consent
+    email_address = _extract_email(debtor.get("email") or "")
+    if "@" in email_address:
+        result["consent"] = consent.describe(tid, debtor, email_address)
     if blocked:
         return result
     try:
@@ -131,12 +140,18 @@ def _deliver(tid, debtor, channel, recipient, subject, message):
         return delivery.outcome(delivery.FAILED, f"{type(exc).__name__}: could not send.")
 
 
-def send(tid, did, token=None, confirm_resend=False, source="manual"):
-    """Send the reminder once. Returns a dict with ok, status and msg (plain words)."""
+def send(tid, did, token=None, confirm_resend=False, source="manual", automatic=False, repeat_days=14):
+    """Send the reminder once. Returns a dict with ok, status and msg (plain words). automatic=True also requires
+    consent, an email preference, no pause and a due reminder date, all checked again right here before sending."""
     from app.services.shop_alerts import _claim, _finish, log_attempt
     p = preview(tid, did)
     if p["refusal"]:
         raise ReminderError(p["refusal"])
+    if automatic:
+        from app.services.auto_notifications import reminder_problem
+        problem = reminder_problem(tid, get_debtor(tid, did), _shop_today_date(tid), repeat_days)
+        if problem:
+            raise ReminderError(problem)
     if token and token != p["token"]:
         return {"ok": False, "status": "changed", "msg": "The reminder changed since the preview. Check it again.",
                 "preview": p}
