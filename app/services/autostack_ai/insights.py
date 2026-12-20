@@ -175,7 +175,13 @@ def priorities(o):
                                 "invoices fills cost prices in automatically.",
                       "action": {"label": "Open stock", "endpoint": "inventory.index"}})
 
-    if o["history_days"] and o["history_days"] < 30:
+    if not o["history_days"]:
+        found.append({"kind": "data", "severity": "low",
+                      "title": "No completed sales recorded yet",
+                      "detail": "Sales trends, best sellers, slow stock and purchase quantities need POS sales. "
+                                "AutoStack AI will not guess them; they appear once sales are recorded.",
+                      "action": {"label": "Open POS", "endpoint": "pos.index"}})
+    elif o["history_days"] < 30:
         found.append({"kind": "data", "severity": "low",
                       "title": f"Only {o['history_days']} days of sales recorded",
                       "detail": "Trends, fast and slow movers and purchase quantities become reliable after about "

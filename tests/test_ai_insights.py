@@ -1,291 +1,79 @@
-#!/usr/bin/env python3
-"""Tests for AI Insights Service with OpenAI Responses API.
+"""Inventory-page stock summary (formerly the per-page-load OpenAI stock insights). Calculated only, no AI call."""
+import json
+import re
 
-Tests:
-- gpt-5.4-nano default model
-- OPENAI_MODEL override
-- Product ID validation
-- Fallback behavior
-- Cache isolation
-- Tenant isolation
-"""
+import pytest
 
-import sys
-import os
-import tempfile
-from unittest.mock import patch
-from pydantic import BaseModel
+from app import tenant_db
+from app.main_db import create_tenant, init_main_db
+from app.services.ai_insights import AIInsights, stock_summary
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from app.services.ai_insights import AIInsights, StockInsightResponse, StockInsightItem
-from app.db_migrations import migrate_tenant_db
+PASSWORD = "Test-password-123"
 
 
-class TestResults:
-    def __init__(self):
-        self.passed = 0
-        self.failed = 0
-        self.errors = []
-
-    def test(self, name, func):
-        try:
-            func()
-            self.passed += 1
-            print(f"[PASS] {name}")
-        except AssertionError as e:
-            self.failed += 1
-            self.errors.append((name, str(e)))
-            print(f"[FAIL] {name}: {e}")
-        except Exception as e:
-            self.failed += 1
-            self.errors.append((name, f"ERROR: {str(e)}"))
-            print(f"[ERROR] {name}: {e}")
-
-    def summary(self):
-        print(f"\n{'='*80}")
-        print(f"AI Insights Tests: {self.passed} passed, {self.failed} failed")
-        print(f"{'='*80}")
-        if self.errors:
-            print("\nFailed tests:")
-            for name, error in self.errors:
-                print(f"  - {name}: {error}")
-        return self.failed == 0
+def _item(code, state, severity, sold30, flags=()):
+    return {"product_id": hash(code) % 1000, "product_name": code, "product_code": code, "brand": "", "tyre_size": "",
+            "pattern": "", "current_stock": 0, "reorder_level": 4, "stock_state": state, "severity": severity,
+            "units_sold_30d": sold30, "flags": list(flags), "reason": f"{code} reason"}
 
 
-_test_counter = 0
-
-def setup_test_db():
-    global _test_counter
-    _test_counter += 1
-    temp_dir = tempfile.mkdtemp(prefix=f"ai_test_{_test_counter}_")
-    tenant_id = 4000 + _test_counter
-    test_db_path = os.path.join(temp_dir, f"{tenant_id}.db")
-    os.environ["AUTOSTACK_DATA_DIR"] = temp_dir
-    migrate_tenant_db(tenant_id, test_db_path)
-    return tenant_id
+def test_scanner_fallback_model_kept():
+    assert AIInsights.DEFAULT_MODEL == "gpt-5.4-nano"
 
 
-class AIInsightsTests:
-    def __init__(self, results: TestResults):
-        self.results = results
-
-    def test_gpt_5_4_nano_default(self):
-        """Verify gpt-5.4-nano is the default model."""
-        tenant_id = setup_test_db()
-        os.environ.pop("OPENAI_MODEL", None)
-
-        ai_service = AIInsights(tenant_id)
-        assert ai_service.DEFAULT_MODEL == "gpt-5.4-nano", "Default should be gpt-5.4-nano"
-        assert ai_service.model == "gpt-5.4-nano", "Model should default to gpt-5.4-nano"
-
-    def test_openai_model_override(self):
-        """Verify OPENAI_MODEL environment variable overrides default."""
-        tenant_id = setup_test_db()
-        os.environ["OPENAI_MODEL"] = "gpt-5.5-turbo"
-
-        ai_service = AIInsights(tenant_id)
-        assert ai_service.model == "gpt-5.5-turbo", "Should use OPENAI_MODEL override"
-
-        # Cleanup
-        os.environ.pop("OPENAI_MODEL", None)
-
-    def test_missing_api_key_fallback(self):
-        """Verify fallback works when OPENAI_API_KEY missing."""
-        tenant_id = setup_test_db()
-        original_key = os.environ.pop("OPENAI_API_KEY", None)
-
-        try:
-            ai_service = AIInsights(tenant_id)
-            mock_analysis = {
-                "summary": {
-                    "total_products": 5,
-                    "out_of_stock_count": 1,
-                    "low_stock_count": 2,
-                    "products_needing_attention": 2,
-                    "status": "warning"
-                },
-                "attention_items": [{
-                    "product_name": "Test",
-                    "current_stock": 2,
-                    "reorder_level": 5,
-                    "units_sold_30d": 10,
-                    "estimated_days_remaining_30d": 6,
-                    "fast_moving_status": "fast_moving",
-                    "flags": ["BELOW_REORDER_LEVEL"],
-                    "days_since_last_sale": 2
-                }]
-            }
-
-            result = ai_service.generate_stock_explanation(mock_analysis)
-            assert result.get("fallback") is True, "Should use fallback"
-            assert result.get("success") is True, "Should still be successful"
-        finally:
-            if original_key:
-                os.environ["OPENAI_API_KEY"] = original_key
-
-    def test_pydantic_validation(self):
-        """Verify Pydantic response validation works."""
-        valid = StockInsightResponse(
-            headline="Test",
-            summary="Summary",
-            priority="high",
-            items=[
-                StockInsightItem(
-                    product_id=1,
-                    headline="H",
-                    explanation="E",
-                    suggested_action="A"
-                )
-            ]
-        )
-        assert valid.priority == "high"
-        assert len(valid.items) == 1
-
-    def test_cache_tenant_isolation(self):
-        """Verify cache is tenant-isolated."""
-        tenant_a = setup_test_db()
-        tenant_b = setup_test_db()
-
-        ai_a = AIInsights(tenant_a)
-        ai_b = AIInsights(tenant_b)
-
-        # Cache should be independent
-        assert ai_a.cache is not ai_b.cache, "Each tenant should have separate cache"
-
-    def test_fallback_no_real_api_call(self):
-        """Verify fallback never calls real OpenAI API."""
-        tenant_id = setup_test_db()
-        os.environ.pop("OPENAI_API_KEY", None)
-
-        ai_service = AIInsights(tenant_id)
-
-        mock_analysis = {
-            "summary": {
-                "total_products": 1,
-                "out_of_stock_count": 1,
-                "low_stock_count": 0,
-                "products_needing_attention": 1,
-                "status": "critical"
-            },
-            "attention_items": [{
-                "product_name": "Test",
-                "current_stock": 0,
-                "reorder_level": 5,
-                "units_sold_30d": 10,
-                "estimated_days_remaining_30d": 0,
-                "fast_moving_status": "fast",
-                "flags": ["OUT_OF_STOCK"],
-                "days_since_last_sale": 1
-            }]
-        }
-
-        result = ai_service.generate_stock_explanation(mock_analysis)
-
-        assert result["fallback"] is True
-        assert result["success"] is True
-        assert len(result["items"]) > 0
-
-    def test_max_attention_items_limit(self):
-        """Verify maximum attention items enforced."""
-        tenant_id = setup_test_db()
-
-        ai_service = AIInsights(tenant_id)
-
-        # Create 30 items (exceeds MAX_ATTENTION_ITEMS=15)
-        items = []
-        for i in range(30):
-            items.append({
-                "product_id": i + 1,
-                "product_name": f"Product {i+1}",
-                "current_stock": i,
-                "reorder_level": 5,
-                "units_sold_30d": 10,
-                "estimated_days_remaining_30d": 6,
-                "fast_moving_status": "normal",
-                "flags": ["BELOW_REORDER_LEVEL"],
-                "days_since_last_sale": i
-            })
-
-        mock_analysis = {
-            "summary": {
-                "total_products": 30,
-                "out_of_stock_count": 0,
-                "low_stock_count": 30,
-                "products_needing_attention": 30,
-                "status": "warning"
-            },
-            "attention_items": items
-        }
-
-        prepared, mapping = ai_service._prepare_minimal_data(
-            mock_analysis["summary"],
-            mock_analysis["attention_items"]
-        )
-
-        assert len(prepared["attention_items"]) <= ai_service.MAX_ATTENTION_ITEMS
-
-    def test_extract_product_ids(self):
-        """Verify product ID extraction works."""
-        tenant_id = setup_test_db()
-        ai_service = AIInsights(tenant_id)
-
-        prepared = {
-            "attention_items": [
-                {"product_id": 1},
-                {"product_id": 2},
-                {"product_id": 3}
-            ]
-        }
-
-        ids = ai_service._extract_product_ids(prepared)
-        assert ids == {1, 2, 3}, "Should extract all product IDs"
-
-    def test_generate_cache_key(self):
-        """Verify cache key generation works."""
-        tenant_id = setup_test_db()
-        ai_service = AIInsights(tenant_id)
-
-        summary = {
-            "total_products": 10,
-            "out_of_stock_count": 1,
-            "low_stock_count": 2,
-            "products_needing_attention": 3,
-            "status": "warning"
-        }
-        items = [
-            {"flags": ["OUT_OF_STOCK"]},
-            {"flags": ["BELOW_REORDER_LEVEL"]}
-        ]
-
-        key1 = ai_service._generate_cache_key(summary, items)
-        key2 = ai_service._generate_cache_key(summary, items)
-
-        assert key1 == key2, "Same inputs should produce same cache key"
-        assert isinstance(key1, str), "Cache key should be string"
-        assert len(key1) > 0, "Cache key should not be empty"
-
-    def run_all_tests(self):
-        """Run all tests."""
-        self.results.test("gpt-5.4-nano default model", self.test_gpt_5_4_nano_default)
-        self.results.test("OPENAI_MODEL override", self.test_openai_model_override)
-        self.results.test("missing API key fallback", self.test_missing_api_key_fallback)
-        self.results.test("Pydantic validation", self.test_pydantic_validation)
-        self.results.test("cache tenant isolation", self.test_cache_tenant_isolation)
-        self.results.test("fallback no API call", self.test_fallback_no_real_api_call)
-        self.results.test("max attention items limit", self.test_max_attention_items_limit)
-        self.results.test("product ID extraction", self.test_extract_product_ids)
-        self.results.test("cache key generation", self.test_generate_cache_key)
+def test_summary_counts_are_not_capped_and_urgent_first():
+    analysis = {"summary": {"out_of_stock_count": 3, "below_reorder_count": 7, "at_reorder_count": 2,
+                            "high_priority_count": 4, "excluded_non_stock": 1, "total_products": 40},
+                "attention_items": [_item("LOW", "below_reorder", "medium", 9), _item("OK", "ok", "low", 1),
+                                    _item("OUT", "out_of_stock", "high", 2), _item("OUT2", "out_of_stock", "high", 8),
+                                    _item("COVER", "ok", "high", 30, ["STOCK_COVER_LOW"])]}
+    out = stock_summary(analysis, limit=3)
+    assert (out["out_of_stock"], out["below_reorder"], out["at_reorder"]) == (3, 7, 2)
+    assert out["excluded_non_stock"] == 1
+    assert [i["code"] for i in out["items"]] == ["COVER", "OUT2", "OUT"]
+    assert all(i["reason"] for i in out["items"])
 
 
-if __name__ == '__main__':
-    print("\n" + "="*80)
-    print("AI INSIGHTS TESTS (Responses API)")
-    print("="*80 + "\n")
+def test_empty_analysis():
+    out = stock_summary({"summary": {}, "attention_items": []})
+    assert out["items"] == [] and out["out_of_stock"] == 0
 
-    results = TestResults()
-    tests = AIInsightsTests(results)
-    tests.run_all_tests()
 
-    success = results.summary()
-    sys.exit(0 if success else 1)
+@pytest.fixture
+def client(monkeypatch):
+    init_main_db()
+    tid, err = create_tenant("Insight Tyres", "insight", "insight@example.test", PASSWORD)
+    assert not err
+    tenant_db.init_tenant_db(tid)
+    tenant_db.add_product(tid, "SVC-1", "Wheel alignment", category="Services", current_stock=0, reorder_level=0)
+    tenant_db.add_product(tid, "TY-1", "Test tyre 195/65R15", category="Tyres", current_stock=0, reorder_level=4)
+    import openai
+    monkeypatch.setattr(openai, "OpenAI", lambda *a, **k: pytest.fail("no AI call expected"))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    from app import create_app
+    app = create_app()
+    app.config.update(TESTING=True)
+    c = app.test_client()
+    token = re.search(r'name="csrf_token" value="([^"]+)"', c.get("/login").get_data(as_text=True)).group(1)
+    c.post("/login", data={"username": "insight", "password": PASSWORD, "csrf_token": token})
+    return c
+
+
+def test_stock_insights_endpoint_is_calculated_and_excludes_services(client):
+    data = client.get("/api/ai/stock-insights").get_json()
+    assert data["success"] and data["data"]["calculated"] is True
+    codes = [i["code"] for i in data["data"]["items"]]
+    assert "TY-1" in codes and "SVC-1" not in codes
+    assert data["data"]["excluded_non_stock"] == 1
+
+
+def test_health_reveals_no_configuration_details(client):
+    body = client.get("/api/ai/health").get_json()
+    assert set(body) == {"success", "ai_service_available"}
+    assert "sk-" not in json.dumps(body)
+
+
+def test_inventory_page_has_summary_without_ai_fetch(client):
+    html = client.get("/inventory/").get_data(as_text=True)
+    assert "Stock summary" in html and "/api/ai/stock-insights" not in html
+    assert "0 units below" not in html

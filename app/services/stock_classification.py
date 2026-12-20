@@ -37,4 +37,5 @@ def is_physical(product, codes=frozenset()):
     category = str(product.get("category") or "").strip().lower()
     if category in SERVICE_CATEGORIES:
         return False
-    return str(product.get("code") or "").strip().lower() not in codes
+    code = product.get("product_code") or product.get("code") or ""
+    return str(code).strip().lower() not in codes

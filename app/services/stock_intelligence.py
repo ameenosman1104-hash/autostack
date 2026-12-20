@@ -185,7 +185,7 @@ class StockIntelligenceEngine:
             'current_stock': current_stock,
             'reorder_level': reorder_level,
             'stock_vs_reorder': current_stock - reorder_level,
-            'units_below_reorder': max(0.0, reorder_level - current_stock) if state == 'below_reorder' else 0.0,
+            'units_below_reorder': max(0.0, reorder_level - current_stock) if state in ('below_reorder', 'out_of_stock') else 0.0,
             'is_reorder_level_set': reorder_level > 0,
             'stock_state': state,
 
