@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="container py-4" style="max-width: 560px;">
+  <div class="card">
+    <div class="card-body">
+      <h4 class="mb-1"><i class="bi bi-stars me-2"></i>AutoStack AI</h4>
+      {% if mode == 'setup' %}
+      <p class="text-muted small">Your business overview: sales, stock, purchasing, cash and debtors, with clear recommendations
+        and an assistant that answers questions about your own figures.</p>
+      <p class="small">Because it shows sales, debtor balances and margins, AutoStack AI has its own <strong>owner code</strong>.
+        Staff who use the shop login for POS cannot open it without the code.</p>
+      <form method="POST" action="{{ url_for('autostack_ai.setup') }}" class="vstack gap-2">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="form-label small mb-0" for="password">Account password</label>
+        <input id="password" type="password" name="password" class="form-control" autocomplete="current-password" required>
+        <label class="form-label small mb-0" for="code">Choose an owner code (at least {{ min_code }} characters)</label>
+        <input id="code" type="password" name="code" class="form-control" minlength="{{ min_code }}" autocomplete="new-password" required>
+        <label class="form-label small mb-0" for="confirm">Repeat the owner code</label>
+        <input id="confirm" type="password" name="confirm" class="form-control" minlength="{{ min_code }}" autocomplete="new-password" required>
+        <button class="btn btn-success mt-2">Turn on AutoStack AI</button>
+      </form>
+      <p class="text-muted small mt-3 mb-0">Opening the page never sends anything to an AI service. AI explanations are only requested
+        when you ask a question or press "Explain", and they never include customer names, phone numbers or email addresses.</p>
+      {% else %}
+      <p class="text-muted small">Enter your owner code to open AutoStack AI. It stays open for 30 minutes on this device.</p>
+      <form method="POST" action="{{ url_for('autostack_ai.unlock') }}" class="vstack gap-2">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="next" value="{{ next }}">
+        <label class="form-label small mb-0" for="code">Owner code</label>
+        <input id="code" type="password" name="code" class="form-control" autocomplete="current-password" autofocus required>
+        <button class="btn btn-success mt-2">Open AutoStack AI</button>
+      </form>
+      <details class="mt-3 small">
+        <summary class="text-muted">Forgot the owner code?</summary>
+        <form method="POST" action="{{ url_for('autostack_ai.reset_code') }}" class="vstack gap-2 mt-2">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="password" name="password" class="form-control form-control-sm" placeholder="Account password" autocomplete="current-password" required>
+          <input type="password" name="code" class="form-control form-control-sm" placeholder="New owner code" autocomplete="new-password" required>
+          <input type="password" name="confirm" class="form-control form-control-sm" placeholder="Repeat the new code" autocomplete="new-password" required>
+          <button class="btn btn-sm btn-outline-warning">Set a new owner code</button>
+        </form>
+      </details>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

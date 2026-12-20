@@ -68,6 +68,7 @@ def create_app():
     from .routes.local_file_sync_api import bp as local_file_sync_bp
     from .routes.data_sources_api import bp as data_sources_bp
     from .routes.ai_insights import ai_insights_bp
+    from .routes.autostack_ai import autostack_ai_bp
     from .routes.supplier_invoices import supplier_invoices_bp
     from .routes.quotations import quotations_bp
     from .routes.job_cards import job_cards_bp
@@ -99,6 +100,7 @@ def create_app():
     app.register_blueprint(local_file_sync_bp)
     app.register_blueprint(data_sources_bp)
     app.register_blueprint(ai_insights_bp)
+    app.register_blueprint(autostack_ai_bp)
 
     # Device upload endpoints authenticate only with the X-Pairing-Token header and never read the
     # session cookie, so a cross-site request cannot act on a browser login through them. These two

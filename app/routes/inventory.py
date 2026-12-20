@@ -43,7 +43,19 @@ def index():
             p["_extra"] = {}
     return render_template("inventory.html", products=products, search=search,
                            has_source=has_source, last_sync=last_sync, slow_url=slow_url,
-                           source_headers=source_headers, col_to_field=col_to_field)
+                           source_headers=source_headers, col_to_field=col_to_field,
+                           stock_ai=_stock_summary(tid))
+
+
+def _stock_summary(tid):
+    """Calculated stock summary for the top of the page (read-only, no AI call). Never breaks the page."""
+    try:
+        from ..services.ai_insights import stock_summary
+        from ..services.autostack_ai.readonly import get_readonly_conn
+        from ..services.stock_intelligence import StockIntelligenceEngine
+        return stock_summary(StockIntelligenceEngine(tid, lambda _t: get_readonly_conn(tid)).analyze_inventory())
+    except Exception:
+        return None
 
 
 @inventory_bp.route("/reorder-required")

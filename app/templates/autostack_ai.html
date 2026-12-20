@@ -1,0 +1,476 @@
+{% extends "base.html" %}
+{% macro change(v, invert=False) -%}
+  {%- if v is none -%}<span class="ai-chg ai-chg-none">no comparison</span>
+  {%- else -%}<span class="ai-chg {{ 'ai-chg-up' if (v >= 0) != invert else 'ai-chg-down' }}">{{ '▲' if v >= 0 else '▼' }} {{ '%g'|format(v|abs) }}%</span>{%- endif -%}
+{%- endmacro %}
+{% macro product_cell(item) -%}
+  {%- if item.product_id -%}<a href="{{ url_for('inventory.edit', pid=item.product_id) }}">{{ item.name }}</a>{%- else -%}{{ item.name }}{%- endif -%}
+  {%- set bits = [] -%}{%- for b in [item.brand, item.size, item.pattern] -%}{%- if b and b|lower not in (item.name or '')|lower -%}{%- set _ = bits.append(b) -%}{%- endif -%}{%- endfor -%}
+  {%- if bits -%}<span class="ai-sub"> {{ bits|join(' · ') }}</span>{%- endif -%}
+{%- endmacro %}
+{% block content %}
+{% set s = o.sales %}{% set cur = s.current %}{% set prev = s.previous %}
+<div class="ai-page container-fluid py-2">
+
+  <header class="ai-head">
+    <div>
+      <h4 class="mb-0"><i class="bi bi-stars me-2"></i>AutoStack AI</h4>
+      <div class="ai-muted small">{{ o.period.label }} · {{ o.period.start }}{% if o.period.end != o.period.start %} to {{ o.period.end }}{% endif %}
+        · compared with {{ o.period.compare.label }} · figures calculated from your records</div>
+    </div>
+    <div class="ai-head-actions">
+      <nav class="ai-periods" aria-label="Period">
+        {% for k, label in [('today','Today'),('week','Week'),('month','Month'),('last_month','Last month'),('last_90','90 days')] %}
+        <a href="{{ url_for('autostack_ai.index', period=k) }}" class="ai-pill {{ 'active' if period_kind == k }}">{{ label }}</a>
+        {% endfor %}
+        <details class="ai-custom">
+          <summary class="ai-pill {{ 'active' if period_kind == 'custom' }}">Custom</summary>
+          <form method="GET" action="{{ url_for('autostack_ai.index') }}" class="ai-custom-form">
+            <input type="hidden" name="period" value="custom">
+            <input type="date" name="start" class="form-control form-control-sm" aria-label="Start date" required>
+            <input type="date" name="end" class="form-control form-control-sm" aria-label="End date" required>
+            <button class="btn btn-sm btn-outline-success">Show</button>
+          </form>
+        </details>
+      </nav>
+      {% if not impersonating %}
+      <form method="POST" action="{{ url_for('autostack_ai.lock') }}" class="d-inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-sm btn-outline-secondary" title="Unlocked for {{ minutes_left }} more minutes"><i class="bi bi-lock me-1"></i>Lock</button>
+      </form>
+      {% endif %}
+    </div>
+  </header>
+
+  {% if impersonating %}
+  <div class="alert alert-warning py-2 small">Administrator view: calculated figures only. AI requests are disabled so the shop is not charged.</div>
+  {% endif %}
+
+  <!-- Headline figures (calculated) -->
+  <section class="ai-kpis" aria-label="Performance overview">
+    <div class="ai-kpi">
+      <div class="ai-kpi-label">Sales</div>
+      <div class="ai-kpi-value">{{ cur.sales_cents|rand_whole }}</div>
+      <div class="ai-kpi-foot">{{ change(s.change_pct.sales_cents) }} vs {{ prev.sales_cents|rand_whole }}</div>
+    </div>
+    <div class="ai-kpi">
+      <div class="ai-kpi-label">Invoices · average sale</div>
+      <div class="ai-kpi-value">{{ cur.invoice_count }} · {{ cur.average_sale_cents|rand_whole }}</div>
+      <div class="ai-kpi-foot">{{ change(s.change_pct.average_sale_cents) }} average · was {{ prev.invoice_count }} invoices</div>
+    </div>
+    <div class="ai-kpi">
+      <div class="ai-kpi-label">Money received</div>
+      <div class="ai-kpi-value">{{ o.cash.current.received_cents|rand_whole }}</div>
+      <div class="ai-kpi-foot">+ {{ o.cash.current.credit_sales_cents|rand_whole }} sold on credit (not cash)</div>
+    </div>
+    <div class="ai-kpi">
+      <div class="ai-kpi-label">Owed by debtors</div>
+      <div class="ai-kpi-value">{{ o.debtors.outstanding_cents|rand_whole }}</div>
+      <div class="ai-kpi-foot">{{ o.debtors.debtor_count }} debtors · {{ o.debtors.over_60_cents|rand_whole }} over 60 days</div>
+    </div>
+  </section>
+
+  <div class="row g-3">
+    <!-- Priorities -->
+    <div class="col-12 col-xl-7">
+      <section class="ai-card h-100" aria-labelledby="prioritiesTitle">
+        <div class="ai-card-head"><h5 id="prioritiesTitle">What needs your attention</h5><span class="ai-tag ai-tag-calc">Calculated</span></div>
+        {% if o.priorities %}
+        <ol class="ai-priorities">
+          {% for p in o.priorities %}
+          <li class="ai-priority sev-{{ p.severity }}">
+            <span class="ai-sev" title="{{ p.severity|title }} priority">{{ p.severity|title }}</span>
+            <div>
+              <div class="ai-priority-title">{{ p.title }}</div>
+              <div class="ai-priority-detail">{{ p.detail }}</div>
+              {% if p.action %}
+                {% if p.action.endpoint %}<a class="ai-link" href="{{ url_for(p.action.endpoint) }}">{{ p.action.label }} →</a>
+                {% elif p.action.anchor %}<a class="ai-link" href="#{{ p.action.anchor }}">{{ p.action.label }} ↓</a>{% endif %}
+              {% endif %}
+            </div>
+          </li>
+          {% endfor %}
+        </ol>
+        {% else %}
+        <p class="ai-muted mb-0">Nothing urgent stands out in your records for this period.</p>
+        {% endif %}
+      </section>
+    </div>
+
+    <!-- Ask AutoStack AI -->
+    <div class="col-12 col-xl-5">
+      <section class="ai-card h-100" id="ask" aria-labelledby="askTitle">
+        <div class="ai-card-head"><h5 id="askTitle">Ask AutoStack AI</h5>
+          <span class="ai-tag {{ 'ai-tag-ai' if ai_on else 'ai-tag-off' }}">{{ 'AI explanations on' if ai_on else 'Calculated answers only' }}</span></div>
+        {% if not ai_on %}<p class="ai-muted small mb-2">{{ ai_reason }} You will still get the calculated figures for your question.</p>{% endif %}
+        <form id="askForm" class="ai-ask" autocomplete="off">
+          <input id="askInput" class="form-control" maxlength="300" placeholder="e.g. What should I order this week?" aria-label="Your question">
+          <button class="btn btn-success" id="askBtn" type="submit"><i class="bi bi-send"></i><span class="visually-hidden">Ask</span></button>
+        </form>
+        <div class="ai-examples" aria-label="Example questions">
+          {% for q in ['Which tyre sizes sell best?', 'What should I order?', 'What is not selling?', 'How do sales compare with last month?', 'How much money is outstanding?', 'Which services earn the most?'] %}
+          <button type="button" class="ai-chip" data-q="{{ q }}">{{ q }}</button>
+          {% endfor %}
+        </div>
+        <div class="d-flex gap-2 align-items-center mt-2">
+          <button type="button" class="btn btn-sm btn-outline-info" id="explainBtn" data-period="{{ period_kind if period_kind in ['today','week','month','last_month','last_90'] else 'month' }}">
+            <i class="bi bi-lightbulb me-1"></i>Explain this period</button>
+          <span class="ai-muted small" id="usageLine">{% if ai_on %}{{ usage.question_limit - usage.questions_today }} questions left today · {{ usage.cost_zar_cents|rand }} of {{ usage.budget_zar_cents|rand }} used this month{% endif %}</span>
+        </div>
+        <div id="answer" class="ai-answer" aria-live="polite" hidden></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Sales -->
+  <section class="ai-card mt-3" id="sales" aria-labelledby="salesTitle">
+    <div class="ai-card-head"><h5 id="salesTitle">Sales</h5><span class="ai-tag ai-tag-calc">Calculated</span></div>
+    <div class="row g-3">
+      <div class="col-12 col-lg-8">
+        {% if chart %}
+        {{ chart }}
+        <div class="ai-legend"><span class="sw sw-product"></span>Tyres and products <span class="sw sw-service"></span>Services <span class="sw sw-compare"></span>{{ o.period.compare.label|capitalize }}</div>
+        {% else %}
+        <div class="ai-split">
+          <div><div class="ai-muted small">{{ o.period.label }}</div><div class="ai-big">{{ cur.sales_cents|rand }}</div></div>
+          <div><div class="ai-muted small">{{ o.period.compare.label|capitalize }}</div><div class="ai-big ai-muted">{{ prev.sales_cents|rand }}</div></div>
+        </div>
+        {% endif %}
+        <div class="ai-facts">
+          <div><span>Tyres and products</span><strong>{{ cur.product_revenue_cents|rand }}</strong></div>
+          <div><span>Services</span><strong>{{ cur.service_revenue_cents|rand }}</strong></div>
+          <div><span>Units sold</span><strong>{{ cur.units_sold|qty }}</strong> {{ change(s.change_pct.units_sold) }}</div>
+          <div><span>Invoice discounts</span><strong>{{ cur.discount_cents|rand }}</strong></div>
+        </div>
+      </div>
+      <div class="col-12 col-lg-4">
+        <div class="ai-tabs" role="tablist">
+          <button class="ai-tab active" data-tab="t-sizes" role="tab">Sizes</button>
+          <button class="ai-tab" data-tab="t-brands" role="tab">Brands</button>
+          <button class="ai-tab" data-tab="t-services" role="tab">Services</button>
+        </div>
+        {% for tab, rows, unit in [('t-sizes', o.top_sizes, 'units'), ('t-brands', o.top_brands, 'units'), ('t-services', o.top_services, 'sold')] %}
+        <div class="ai-tabpane {{ 'active' if loop.first }}" id="{{ tab }}">
+          {% if rows %}
+          <table class="table table-sm ai-table mb-0"><tbody>
+            {% for r in rows[:6] %}<tr><td>{{ r.label }}</td><td class="text-end">{{ r.units|qty }} {{ unit }}</td><td class="text-end">{{ r.revenue_cents|rand_whole }}</td></tr>{% endfor %}
+          </tbody></table>
+          {% else %}<p class="ai-muted small mb-0">No sales in this period.</p>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+
+  <!-- Stock and purchasing -->
+  <section class="ai-card mt-3" id="stock" aria-labelledby="stockTitle">
+    <div class="ai-card-head"><h5 id="stockTitle">Stock and purchasing</h5><span class="ai-tag ai-tag-calc">Calculated</span></div>
+    {% set ss = o.stock_summary %}{% set sv = o.stock_value %}
+    <div class="ai-facts mb-2">
+      <div><span>Out of stock</span><strong class="txt-high">{{ ss.out_of_stock_count }}</strong></div>
+      <div><span>Below reorder level</span><strong class="txt-med">{{ ss.below_reorder_count }}</strong></div>
+      <div><span>At reorder level</span><strong>{{ ss.at_reorder_count }}</strong></div>
+      <div><span>Stock at last cost</span><strong>{{ sv.value_at_cost_cents|rand_whole }}</strong>{% if sv.products_missing_cost %}<span class="ai-sub"> {{ sv.products_missing_cost }} without cost</span>{% endif %}</div>
+      <div><span>No sale in 90 days</span><strong>{{ o.slow_stock.value_at_cost_cents|rand_whole }}</strong><span class="ai-sub"> {{ o.slow_stock.count }} products</span></div>
+    </div>
+    {% if ss.excluded_non_stock %}<p class="ai-muted small">{{ ss.excluded_non_stock }} service or non-stock item{{ 's' if ss.excluded_non_stock != 1 }} excluded from stock analysis.</p>{% endif %}
+    <div class="ai-tabs" role="tablist">
+      <button class="ai-tab active" data-tab="t-order" role="tab" id="purchasing">Order ({{ o.purchasing.count }})</button>
+      <button class="ai-tab" data-tab="t-alerts" role="tab">Alerts ({{ o.stock_alerts|length }})</button>
+      <button class="ai-tab" data-tab="t-slow" role="tab">Not selling ({{ o.slow_stock.count }})</button>
+      <button class="ai-tab" data-tab="t-best" role="tab">Best sellers</button>
+    </div>
+    <div class="ai-tabpane active" id="t-order">
+      {% if o.purchasing['items'] %}
+      <p class="small ai-muted mb-2">To cover supplier lead time plus {{ o.purchasing.cover_days }} days at each product's sales speed:
+        <strong>{{ o.purchasing.total_units }} units, about {{ o.purchasing.estimated_cost_cents|rand_whole }}</strong> at last cost{% if o.purchasing.missing_cost %} ({{ o.purchasing.missing_cost }} without a cost price){% endif %}. Suggestions only; nothing is ordered.</p>
+      <div class="table-responsive"><table class="table table-sm ai-table">
+        <thead><tr><th>Product</th><th class="text-end">Order</th><th class="text-end d-none d-md-table-cell">In stock</th><th class="text-end d-none d-md-table-cell">Sold 30d</th><th class="text-end">Est. cost</th><th class="d-none d-lg-table-cell">Why</th></tr></thead>
+        <tbody>{% for r in o.purchasing['items'] %}
+          <tr><td><span class="ai-dot sev-{{ r.severity }}"></span>{{ product_cell(r) }}{% if r.supplier %}<div class="ai-sub">{{ r.supplier }}</div>{% endif %}</td>
+            <td class="text-end"><strong>{{ r.order_qty }}</strong></td><td class="text-end d-none d-md-table-cell">{{ r.stock|qty }}</td>
+            <td class="text-end d-none d-md-table-cell">{{ r.sold_30d|qty }}</td>
+            <td class="text-end">{{ r.estimated_cost_cents|rand_whole if r.estimated_cost_cents is not none else '—' }}</td>
+            <td class="small ai-muted d-none d-lg-table-cell">{{ r.why }}</td></tr>{% endfor %}
+        </tbody></table></div>
+      <a class="ai-link" href="{{ url_for('po.index') }}">Create a purchase order →</a>
+      {% else %}<p class="ai-muted small mb-0">No purchase suggestions: either stock covers current sales, or there is not enough sales history yet.</p>{% endif %}
+    </div>
+    <div class="ai-tabpane" id="t-alerts">
+      {% if o.stock_alerts %}
+      <ul class="ai-list">{% for a in o.stock_alerts %}
+        <li><span class="ai-dot sev-{{ a.severity }}"></span><div>{{ product_cell(a) }}<div class="ai-sub">{{ a.reason }}</div></div></li>{% endfor %}
+      </ul>{% else %}<p class="ai-muted small mb-0">No physical products are out, below or at their reorder level.</p>{% endif %}
+    </div>
+    <div class="ai-tabpane" id="t-slow">
+      {% if o.slow_stock['items'] %}
+      <ul class="ai-list">{% for r in o.slow_stock['items'] %}
+        <li><span class="ai-dot sev-low"></span><div>{{ product_cell(r) }} — {{ r.value_at_cost_cents|rand_whole if r.value_at_cost_cents is not none else 'no cost price' }}<div class="ai-sub">{{ r.reason }}</div></div></li>{% endfor %}
+      </ul>{% else %}<p class="ai-muted small mb-0">Every product in stock has sold in the last 90 days.</p>{% endif %}
+    </div>
+    <div class="ai-tabpane" id="t-best">
+      {% if o.top_products %}
+      <table class="table table-sm ai-table mb-0"><thead><tr><th>Product ({{ o.period.label|lower }})</th><th class="text-end">Units</th><th class="text-end">Sales</th></tr></thead><tbody>
+        {% for r in o.top_products %}<tr><td>{{ product_cell({'product_id': r.product_id, 'name': r.label, 'brand': r.brand, 'size': r.size, 'pattern': r.pattern}) }}</td><td class="text-end">{{ r.units|qty }}</td><td class="text-end">{{ r.revenue_cents|rand_whole }}</td></tr>{% endfor %}
+      </tbody></table>{% else %}<p class="ai-muted small mb-0">No product sales in this period.</p>{% endif %}
+    </div>
+  </section>
+
+  <div class="row g-3 mt-0">
+    <!-- Debtors and cash -->
+    <div class="col-12 col-lg-6">
+      <section class="ai-card h-100" id="debtors" aria-labelledby="debtTitle">
+        <div class="ai-card-head"><h5 id="debtTitle">Cash and debtors</h5><span class="ai-tag ai-tag-calc">Calculated</span></div>
+        {% set c = o.cash.current %}
+        <div class="ai-facts">
+          <div><span>Cash · card · EFT</span><strong>{{ c.by_method_cents.cash|rand_whole }} · {{ c.by_method_cents.card|rand_whole }} · {{ c.by_method_cents.eft|rand_whole }}</strong></div>
+          <div><span>Debtor payments received</span><strong>{{ c.debtor_payments_cents|rand_whole }}</strong></div>
+          <div><span>New credit given</span><strong>{{ c.credit_sales_cents|rand_whole }}</strong></div>
+          <div><span>Average days to pay</span><strong>{{ o.days_to_pay.average_days if o.days_to_pay.average_days is not none else '—' }}</strong><span class="ai-sub"> {{ o.days_to_pay.debts_counted }} paid debts, 180 days</span></div>
+        </div>
+        {% set total = o.debtors.outstanding_cents or 1 %}
+        <div class="ai-bars mt-2" aria-label="Debtor ageing">
+          {% for b in o.debtors.buckets %}
+          <div class="ai-bar-row"><span class="ai-bar-label">{{ b.label }}</span>
+            <span class="ai-bar"><span class="ai-bar-fill age-{{ loop.index }}" style="width: {{ (100 * b.balance_cents / total)|round(1) }}%"></span></span>
+            <span class="ai-bar-value">{{ b.balance_cents|rand_whole }} <span class="ai-sub">({{ b.count }})</span></span></div>
+          {% endfor %}
+        </div>
+        {% if o.debtors.largest %}
+        <div class="small mt-2"><span class="ai-muted">Largest balances:</span>
+          {% for d in o.debtors.largest[:4] %}{{ d.name }} {{ d.balance_cents|rand_whole }}{% if d.age_days is not none %} ({{ d.age_days }} d){% endif %}{{ ', ' if not loop.last }}{% endfor %}</div>
+        {% endif %}
+        <p class="ai-muted small mt-2 mb-1">Age counts from the purchase date. Reminder dates are not agreed due dates. Figures are recorded payments, not bank-reconciled.</p>
+        <a class="ai-link" href="{{ url_for('debtors.index') }}">Open debtors →</a>
+      </section>
+    </div>
+    <!-- Margins and suppliers -->
+    <div class="col-12 col-lg-6">
+      <section class="ai-card h-100" aria-labelledby="marginTitle">
+        <div class="ai-card-head"><h5 id="marginTitle">Margins and supplier prices</h5><span class="ai-tag ai-tag-est">Estimate</span></div>
+        {% set g = o.margins %}
+        <div class="ai-facts">
+          <div><span>Estimated gross profit on products</span><strong>{{ g.estimated_gross_profit_cents|rand_whole if g.estimated_gross_profit_cents is not none else '—' }}</strong>{% if g.estimated_margin_pct is not none %}<span class="ai-sub"> {{ g.estimated_margin_pct }}% margin</span>{% endif %}</div>
+          <div><span>Product sales with a cost price</span><strong>{{ g.revenue_coverage_pct if g.revenue_coverage_pct is not none else '—' }}%</strong></div>
+          <div><span>Priced below last cost</span><strong class="{{ 'txt-high' if g.below_cost_count }}">{{ g.below_cost_count }}</strong></div>
+        </div>
+        {% if g.below_cost %}<ul class="ai-list mt-2">{% for r in g.below_cost[:3] %}<li><span class="ai-dot sev-high"></span><div>{{ product_cell(r) }}<div class="ai-sub">Sells at {{ r.selling_cents|rand }}, last cost {{ r.cost_cents|rand }}</div></div></li>{% endfor %}</ul>{% endif %}
+        {% if o.suppliers.changes %}
+        <div class="small mt-2"><span class="ai-muted">Supplier cost changes:</span>
+          <ul class="ai-list mt-1">{% for c in o.suppliers.changes[:3] %}<li><span class="ai-dot {{ 'sev-medium' if c.change_pct and c.change_pct > 0 else 'sev-low' }}"></span><div>{{ product_cell(c) }}<div class="ai-sub">{{ c.previous_cents|rand }} → {{ c.latest_cents|rand }} ({{ '%+g'|format(c.change_pct) }}%), {{ c.latest_supplier }}, {{ c.latest_day }}</div></div></li>{% endfor %}</ul></div>
+        {% elif not o.suppliers.products_with_history %}<p class="ai-muted small mt-2 mb-1">Supplier price comparisons appear once supplier invoices are confirmed.</p>{% endif %}
+        <details class="mt-2 small"><summary class="ai-muted">How this estimate works</summary>
+          <ul class="mb-0 mt-1">{% for l in g.limitations %}<li>{{ l }}</li>{% endfor %}</ul></details>
+      </section>
+    </div>
+  </div>
+
+  {% if not impersonating %}
+  <details class="ai-card mt-3" id="ai-settings">
+    <summary class="ai-settings-summary"><i class="bi bi-gear me-1"></i>AutoStack AI settings and usage</summary>
+    <div class="row g-3 mt-1">
+      <div class="col-12 col-lg-6">
+        <form method="POST" action="{{ url_for('autostack_ai.settings') }}" class="vstack gap-2">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="preferences">
+          <label class="form-label small mb-0" for="nonStock">Products that are services or non-stock (product codes, comma separated)</label>
+          <textarea id="nonStock" name="non_stock_codes" class="form-control form-control-sm" rows="2" placeholder="e.g. ALIGN-01, BAL-02">{{ non_stock_codes }}</textarea>
+          <div class="form-text">Products filed under the category "Services" are excluded automatically.</div>
+          <label class="form-label small mb-0" for="vatSel">Do your selling prices include VAT?</label>
+          <select id="vatSel" name="prices_include_vat" class="form-select form-select-sm">
+            <option value="" {{ 'selected' if not prices_include_vat }}>Not set</option>
+            <option value="yes" {{ 'selected' if prices_include_vat == 'yes' }}>Yes, prices include 15% VAT</option>
+            <option value="no" {{ 'selected' if prices_include_vat == 'no' }}>No, prices exclude VAT</option>
+          </select>
+          <label class="form-label small mb-0" for="budget">Monthly AI budget (R, at most {{ platform_budget }})</label>
+          <input id="budget" name="budget_zar" class="form-control form-control-sm" inputmode="decimal" value="{{ budget_zar }}" placeholder="{{ platform_budget }}">
+          <div><button class="btn btn-sm btn-outline-success">Save settings</button></div>
+        </form>
+      </div>
+      <div class="col-12 col-lg-6">
+        <div class="ai-facts small">
+          <div><span>Model</span><strong>{{ usage.model }}</strong></div>
+          <div><span>AI requests this month</span><strong>{{ usage.month_requests }}</strong><span class="ai-sub"> {{ usage.cache_hits }} answered from cache</span></div>
+          <div><span>Tokens (in / out)</span><strong>{{ usage.input_tokens }} / {{ usage.output_tokens }}</strong></div>
+          <div><span>Estimated cost this month</span><strong>{{ usage.cost_zar_cents|rand }}</strong><span class="ai-sub"> of {{ usage.budget_zar_cents|rand }} (R{{ usage.usd_zar }}/$)</span></div>
+        </div>
+        <form method="POST" action="{{ url_for('autostack_ai.settings') }}" class="vstack gap-2 mt-3">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="small ai-muted">Change the owner code or turn AutoStack AI off (account password required).</div>
+          <input type="password" name="password" class="form-control form-control-sm" placeholder="Account password" autocomplete="current-password" required>
+          <div class="d-flex gap-2"><input type="password" name="code" class="form-control form-control-sm" placeholder="New owner code" autocomplete="new-password">
+            <input type="password" name="confirm" class="form-control form-control-sm" placeholder="Repeat code" autocomplete="new-password"></div>
+          <div class="d-flex gap-2"><button class="btn btn-sm btn-outline-warning" name="action" value="change_code">Change owner code</button>
+            <button class="btn btn-sm btn-outline-danger" name="action" value="disable">Turn AutoStack AI off</button></div>
+        </form>
+      </div>
+    </div>
+  </details>
+  {% endif %}
+
+  <p class="ai-muted small mt-3 mb-4">Calculated figures come directly from your AutoStack records (completed POS invoices, stock, debtors and confirmed supplier invoices).
+    Sales are as recorded at the POS (VAT not separated) and are not net of returns. AutoStack holds no expense records, so net profit is not shown.
+    AI explanations are labelled and only describe these figures.</p>
+</div>
+
+<style>
+  .ai-page { --ai-card: var(--bg-secondary); --ai-line: var(--bg-tertiary); --ai-muted: var(--text-muted);
+             --ai-high: #ef4444; --ai-med: #f59e0b; --ai-low: #64748b; --ai-prod: #22c55e; --ai-serv: #38bdf8; max-width: 1400px; }
+  [data-bs-theme="light"] .ai-page { --ai-card: #ffffff; --ai-line: #e2e8f0; --ai-muted: #64748b; --ai-prod: #16a34a; --ai-serv: #0284c7; }
+  .ai-muted { color: var(--ai-muted) !important; }
+  .ai-head { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.75rem; align-items:flex-end; margin-bottom:1rem; }
+  .ai-head h4 { color: var(--accent-primary); font-weight: 700; }
+  .ai-head-actions { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
+  .ai-periods { display:flex; flex-wrap:wrap; gap:.25rem; align-items:center; }
+  .ai-pill { display:inline-block; padding:.25rem .7rem; border-radius:999px; border:1px solid var(--ai-line); color:var(--text-secondary);
+             text-decoration:none; font-size:.82rem; cursor:pointer; list-style:none; }
+  .ai-pill::-webkit-details-marker { display:none; }
+  .ai-pill.active, .ai-pill:hover { background: var(--accent-primary); color: var(--bg-primary); border-color: var(--accent-primary); }
+  .ai-custom { position:relative; }
+  .ai-custom-form { position:absolute; right:0; top:2.1rem; z-index:20; display:flex; gap:.35rem; padding:.5rem; background:var(--ai-card);
+                    border:1px solid var(--ai-line); border-radius:8px; width:max-content; }
+  .ai-kpis { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap:.75rem; margin-bottom:1rem; }
+  .ai-kpi, .ai-card { background: var(--ai-card); border:1px solid var(--ai-line); border-radius:12px; }
+  .ai-kpi { padding:.8rem 1rem; }
+  .ai-kpi-label { font-size:.75rem; text-transform:uppercase; letter-spacing:.04em; color: var(--ai-muted); }
+  .ai-kpi-value { font-size:1.45rem; font-weight:800; color: var(--text-primary); margin:.15rem 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ai-kpi-foot { font-size:.78rem; color: var(--ai-muted); }
+  .ai-chg { font-weight:700; } .ai-chg-up { color: var(--ai-prod); } .ai-chg-down { color: var(--ai-high); } .ai-chg-none { color: var(--ai-muted); font-weight:400; }
+  .ai-card { padding: 1rem 1.1rem; }
+  .ai-card-head { display:flex; justify-content:space-between; align-items:center; gap:.5rem; margin-bottom:.6rem; }
+  .ai-card-head h5 { margin:0; font-size:1rem; font-weight:700; color: var(--text-primary); }
+  .ai-tag { font-size:.68rem; font-weight:700; text-transform:uppercase; letter-spacing:.05em; padding:.15rem .5rem; border-radius:6px; white-space:nowrap; }
+  .ai-tag-calc { background: rgba(34,197,94,.12); color: var(--ai-prod); }
+  .ai-tag-ai { background: rgba(56,189,248,.14); color: var(--ai-serv); }
+  .ai-tag-est { background: rgba(245,158,11,.14); color: var(--ai-med); }
+  .ai-tag-off { background: rgba(100,116,139,.18); color: var(--ai-muted); }
+  .ai-priorities { list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:.6rem; }
+  .ai-priority { display:flex; gap:.7rem; padding:.6rem .7rem; border-radius:10px; border:1px solid var(--ai-line); border-left-width:4px; }
+  .ai-priority.sev-high { border-left-color: var(--ai-high); } .ai-priority.sev-medium { border-left-color: var(--ai-med); } .ai-priority.sev-low { border-left-color: var(--ai-low); }
+  .ai-sev { flex:0 0 4.3rem; font-size:.68rem; font-weight:800; text-transform:uppercase; padding-top:.15rem; }
+  .sev-high .ai-sev { color: var(--ai-high); } .sev-medium .ai-sev { color: var(--ai-med); } .sev-low .ai-sev { color: var(--ai-muted); }
+  .ai-priority-title { font-weight:700; color: var(--text-primary); }
+  .ai-priority-detail { font-size:.86rem; color: var(--text-secondary); margin:.15rem 0 .2rem; }
+  .ai-link { font-size:.84rem; color: var(--accent-primary); text-decoration:none; }
+  .ai-link:hover { text-decoration:underline; }
+  .ai-ask { display:flex; gap:.4rem; }
+  .ai-examples { display:flex; flex-wrap:wrap; gap:.3rem; margin-top:.5rem; }
+  .ai-chip { font-size:.76rem; padding:.2rem .55rem; border-radius:999px; border:1px solid var(--ai-line); background:transparent; color:var(--text-secondary); }
+  .ai-chip:hover { border-color: var(--accent-primary); color: var(--accent-primary); }
+  .ai-answer { margin-top:.8rem; border-top:1px solid var(--ai-line); padding-top:.7rem; font-size:.9rem; }
+  .ai-answer h6 { font-size:.78rem; text-transform:uppercase; letter-spacing:.04em; color: var(--ai-muted); margin:.7rem 0 .3rem; }
+  .ai-answer ul { padding-left:1.1rem; margin-bottom:.3rem; }
+  .ai-answer .ai-fig { width:100%; font-size:.82rem; } .ai-answer .ai-fig td { padding:.15rem .3rem; border-bottom:1px solid var(--ai-line); vertical-align:top; }
+  .ai-answer .ai-fig td:last-child { text-align:right; color: var(--text-primary); }
+  .ai-notice { font-size:.8rem; color: var(--ai-med); margin:.3rem 0; }
+  .ai-chart { width:100%; height:auto; display:block; }
+  .ai-chart .grid { stroke: var(--ai-line); stroke-width:1; } .ai-chart .axis { fill: var(--ai-muted); font-size:11px; }
+  .ai-chart .bar-product { fill: var(--ai-prod); } .ai-chart .bar-service { fill: var(--ai-serv); }
+  .ai-chart .line-compare { fill:none; stroke: var(--ai-med); stroke-width:2; stroke-dasharray:4 3; }
+  .ai-legend { font-size:.78rem; color: var(--ai-muted); display:flex; flex-wrap:wrap; gap:.3rem .9rem; align-items:center; margin:.3rem 0 .6rem; }
+  .sw { display:inline-block; width:.8rem; height:.6rem; border-radius:2px; margin-right:.3rem; vertical-align:middle; }
+  .sw-product { background: var(--ai-prod); } .sw-service { background: var(--ai-serv); } .sw-compare { background: var(--ai-med); height:.15rem; }
+  .ai-facts { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:.5rem .9rem; }
+  .ai-facts > div { display:flex; flex-direction:column; } .ai-facts span:first-child { font-size:.74rem; color: var(--ai-muted); }
+  .ai-facts strong { color: var(--text-primary); font-size:1rem; }
+  .ai-sub { font-size:.76rem; color: var(--ai-muted); }
+  .txt-high { color: var(--ai-high) !important; } .txt-med { color: var(--ai-med) !important; }
+  .ai-split { display:flex; gap:2rem; margin-bottom:.8rem; } .ai-big { font-size:1.6rem; font-weight:800; color: var(--text-primary); }
+  .ai-tabs { display:flex; flex-wrap:wrap; gap:.25rem; border-bottom:1px solid var(--ai-line); margin-bottom:.6rem; }
+  .ai-tab { background:none; border:none; border-bottom:2px solid transparent; color: var(--ai-muted); padding:.35rem .6rem; font-size:.85rem; }
+  .ai-tab.active { color: var(--accent-primary); border-bottom-color: var(--accent-primary); }
+  .ai-tabpane { display:none; } .ai-tabpane.active { display:block; }
+  .ai-table { --bs-table-bg: transparent; font-size:.86rem; } .ai-table a { color: var(--text-primary); }
+  .ai-list { list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:.45rem; }
+  .ai-list li { display:flex; gap:.5rem; align-items:flex-start; font-size:.88rem; } .ai-list a { color: var(--text-primary); }
+  .ai-dot { display:inline-block; width:.55rem; height:.55rem; border-radius:50%; margin-top:.4rem; flex:0 0 .55rem; margin-right:.35rem; }
+  .ai-dot.sev-high { background: var(--ai-high); } .ai-dot.sev-medium { background: var(--ai-med); } .ai-dot.sev-low { background: var(--ai-low); }
+  .ai-bars { display:flex; flex-direction:column; gap:.35rem; }
+  .ai-bar-row { display:grid; grid-template-columns: 6.5rem 1fr auto; gap:.5rem; align-items:center; font-size:.82rem; }
+  .ai-bar { height:.55rem; background: var(--ai-line); border-radius:999px; overflow:hidden; }
+  .ai-bar-fill { display:block; height:100%; } .age-1 { background: var(--ai-prod); } .age-2 { background: #a3e635; } .age-3 { background: var(--ai-med); } .age-4 { background: var(--ai-high); }
+  .ai-bar-value { color: var(--text-primary); white-space:nowrap; }
+  .ai-settings-summary { cursor:pointer; color: var(--text-secondary); font-weight:600; }
+  @media (max-width: 991px) { .ai-kpis { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+  @media (max-width: 575px) {
+    .ai-kpi-value { font-size:1.15rem; } .ai-card { padding:.8rem; } .ai-sev { flex-basis:3.6rem; }
+    .ai-head-actions { width:100%; justify-content:space-between; }
+    .ai-custom-form { left:0; right:auto; flex-wrap:wrap; width:16rem; }
+  }
+</style>
+
+<script>
+(function () {
+  const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+  document.querySelectorAll('.ai-tabs').forEach(tabs => {
+    tabs.addEventListener('click', e => {
+      const btn = e.target.closest('.ai-tab'); if (!btn) return;
+      tabs.querySelectorAll('.ai-tab').forEach(b => b.classList.toggle('active', b === btn));
+      const pane = document.getElementById(btn.dataset.tab);
+      pane.parentElement.querySelectorAll(':scope > .ai-tabpane').forEach(p => p.classList.toggle('active', p === pane));
+    });
+  });
+
+  const answer = document.getElementById('answer');
+  const askBtn = document.getElementById('askBtn');
+  const explainBtn = document.getElementById('explainBtn');
+  const input = document.getElementById('askInput');
+  let busy = false;
+
+  function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+  function list(title, items) {
+    if (!items || !items.length) return null;
+    const frag = document.createDocumentFragment(); frag.appendChild(el('h6', null, title));
+    const ul = el('ul'); items.forEach(t => ul.appendChild(el('li', null, t))); frag.appendChild(ul); return frag;
+  }
+
+  function render(result, question) {
+    answer.replaceChildren(); answer.hidden = false;
+    const head = el('div', 'd-flex justify-content-between align-items-center gap-2 mb-1');
+    head.appendChild(el('strong', null, question || 'Explanation'));
+    const tag = result.mode === 'ai' ? el('span', 'ai-tag ai-tag-ai', 'AI explanation — check before acting')
+                                     : el('span', 'ai-tag ai-tag-calc', 'Calculated figures');
+    head.appendChild(tag); answer.appendChild(head);
+    if (result.cached) answer.appendChild(el('div', 'ai-sub', 'Answered from cache (no AI charge). Your figures have not changed since.'));
+    if (result.notice) answer.appendChild(el('div', 'ai-notice', result.notice));
+    if (result.answer) answer.appendChild(el('p', 'mb-1', result.answer));
+    [['Key points', result.key_points], ['Suggested actions', result.actions], ['Missing or estimated information', result.missing_information]]
+      .forEach(([t, items]) => { const n = list(t, items); if (n) answer.appendChild(n); });
+    (result.figures || []).forEach(f => {
+      answer.appendChild(el('h6', null, 'Calculated: ' + f.title));
+      const table = el('table', 'ai-fig'); const tb = el('tbody');
+      f.rows.forEach(r => { const tr = el('tr'); tr.appendChild(el('td', null, r[0])); tr.appendChild(el('td', null, r[1])); tb.appendChild(tr); });
+      table.appendChild(tb); answer.appendChild(table);
+      (f.notes || []).forEach(n => answer.appendChild(el('div', 'ai-sub', n)));
+    });
+    if (result.links && result.links.length) {
+      const p = el('div', 'mt-2');
+      result.links.forEach(l => { if (!l.url.startsWith('/')) return; const a = el('a', 'ai-link me-3', l.label + ' →'); a.href = l.url; p.appendChild(a); });
+      answer.appendChild(p);
+    }
+  }
+
+  function key() { return (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^A-Za-z0-9-]/g, ''); }
+
+  async function send(url, body, label) {
+    if (busy) return; busy = true; askBtn.disabled = true; explainBtn.disabled = true;
+    answer.hidden = false; answer.replaceChildren(el('div', 'ai-muted', 'Working it out from your records…'));
+    try {
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf }, body: JSON.stringify({ ...body, request_key: key() }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) { answer.replaceChildren(el('div', 'ai-notice', data.error || 'Something went wrong. Please try again.')); return; }
+      render(data.result, label);
+      const u = data.usage; const line = document.getElementById('usageLine');
+      if (u && line && line.textContent.trim()) line.textContent = `${u.question_limit - u.questions_today} questions left today · R ${(u.cost_zar_cents / 100).toFixed(2)} of R ${(u.budget_zar_cents / 100).toFixed(2)} used this month`;
+    } catch (e) { answer.replaceChildren(el('div', 'ai-notice', 'Could not reach AutoStack. Check your connection and try again.')); }
+    finally { busy = false; askBtn.disabled = false; explainBtn.disabled = false; }
+  }
+
+  document.getElementById('askForm').addEventListener('submit', e => {
+    e.preventDefault(); const q = input.value.trim(); if (!q) { input.focus(); return; }
+    send('{{ url_for("autostack_ai.api_ask") }}', { question: q }, q);
+  });
+  document.querySelectorAll('.ai-chip').forEach(c => c.addEventListener('click', () => { input.value = c.dataset.q; document.getElementById('askForm').requestSubmit(); }));
+  explainBtn.addEventListener('click', () => send('{{ url_for("autostack_ai.api_explain") }}', { period: explainBtn.dataset.period }, 'Explain: {{ o.period.label }}'));
+})();
+</script>
+{% endblock %}

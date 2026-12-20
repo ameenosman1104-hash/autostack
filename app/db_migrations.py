@@ -579,6 +579,47 @@ def ensure_debt_waiver_schema(conn):
         conn.execute(statement)
 
 
+# AutoStack AI usage records and answer cache. Like the debt waiver schema, this has no version number on purpose
+# (the development branch uses versions 32-39); it is added when missing. Additive only: two new tables.
+AI_SCHEMA_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS ai_usage (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        request_key TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL CHECK (kind IN ('ask', 'explain')),
+        business_date TEXT NOT NULL,
+        created_at_utc TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('reserved', 'ok', 'error', 'cached', 'blocked')),
+        model TEXT NOT NULL DEFAULT '',
+        calls INTEGER NOT NULL DEFAULT 0,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        cached_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_micro_usd INTEGER NOT NULL DEFAULT 0,
+        reserved_micro_usd INTEGER NOT NULL DEFAULT 0,
+        result_json TEXT,
+        detail TEXT NOT NULL DEFAULT '')""",
+    "CREATE INDEX IF NOT EXISTS idx_ai_usage_day ON ai_usage(business_date, kind)",
+    """CREATE TABLE IF NOT EXISTS ai_cache (
+        cache_key TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        response_json TEXT NOT NULL,
+        created_at_utc TEXT NOT NULL,
+        expires_at_utc TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_ai_cache_expiry ON ai_cache(expires_at_utc)",
+)
+
+
+def ai_schema_present(conn):
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    return {"ai_usage", "ai_cache"} <= names
+
+
+def ensure_ai_schema(conn):
+    """Additive only: two new tables. Nothing existing is changed."""
+    for statement in AI_SCHEMA_STATEMENTS:
+        conn.execute(statement)
+
+
 def migrate_tenant_db(tenant_id, db_path):
     """Apply all pending migrations to a tenant database."""
     backup_path = None
@@ -589,7 +630,7 @@ def migrate_tenant_db(tenant_id, db_path):
         # Current databases take neither a write lock nor a backup.
         if (get_schema_version(conn) >= LATEST_SCHEMA_VERSION and debt_waiver_schema_present(conn)
                 and notification_log_schema_present(conn) and schedule_schema_present(conn)
-                and unified_reminder_schema_present(conn)):
+                and unified_reminder_schema_present(conn) and ai_schema_present(conn)):
             return None
 
         # Table rebuilds need FK enforcement off before BEGIN; the FK check below still runs before commit.
@@ -598,7 +639,7 @@ def migrate_tenant_db(tenant_id, db_path):
         # Another worker may have finished the upgrade while this one waited for the lock.
         if (get_schema_version(conn) >= LATEST_SCHEMA_VERSION and debt_waiver_schema_present(conn)
                 and notification_log_schema_present(conn) and schedule_schema_present(conn)
-                and unified_reminder_schema_present(conn)):
+                and unified_reminder_schema_present(conn) and ai_schema_present(conn)):
             conn.rollback()
             return None
         has_tables = conn.execute(
@@ -1430,6 +1471,12 @@ def migrate_tenant_db(tenant_id, db_path):
         except Exception as e:
             conn.rollback()
             raise RuntimeError(f"Payment reminder schema failed: {e}")
+
+        try:
+            ensure_ai_schema(conn)
+        except Exception as e:
+            conn.rollback()
+            raise RuntimeError(f"AutoStack AI schema failed: {e}")
 
         if conn.execute("PRAGMA foreign_key_check").fetchall():
             raise RuntimeError("Foreign key violations; migration rolled back")
