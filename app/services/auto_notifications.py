@@ -385,10 +385,27 @@ def reminder_problem(tid, debtor, today, repeat_days=None, conn=None):
     return None
 
 
+def _legacy_unsure_day(conn, debtor_id, today):
+    """The latest unconfirmed reminder recorded by the previous release (its per-debt job and fingerprint)."""
+    days = [r[0] for r in conn.execute(
+        """SELECT MAX(slot) FROM scheduled_sends WHERE job=?
+           AND (status='uncertain' OR (status='claimed' AND slot < ?))""",
+        (f"reminder:{int(debtor_id)}", today.isoformat()))]
+    try:
+        days += [r[0].split(":")[2] for r in conn.execute(
+            """SELECT fingerprint FROM alert_dispatch WHERE fingerprint LIKE ?
+               AND (status='uncertain' OR (status='sending' AND fingerprint NOT LIKE ?))""",
+            (f"debtor:{int(debtor_id)}:%", f"%:{today.isoformat()}"))]
+    except Exception:
+        pass
+    return max([d for d in days if d] or [""])
+
+
 def _last_unsure_attempt(debtor_id, today, conn=None, tid=None, repeat=0):
     """The day of an earlier email to this debt that may have gone without confirmation (not sure, or stopped while
     sending), when nothing has settled it since. It blocks automatic emails for the repeat interval (indefinitely
-    for remind once only), so an unsure send never turns into repeated emails."""
+    for remind once only), so an unsure send never turns into repeated emails. Records from the previous release
+    count too."""
     own = conn is None
     conn = conn or get_conn(tid)
     try:
@@ -396,13 +413,22 @@ def _last_unsure_attempt(debtor_id, today, conn=None, tid=None, repeat=0):
                               AND (kind='marked' OR kind='schedule' OR (kind='email' AND outcome IN
                                    ('accepted', 'uncertain', 'sending')))
                               ORDER BY id DESC LIMIT 1""", (int(debtor_id),)).fetchone()
-        if not row or row[1] != "email" or row[2] == "accepted":
+        unsure = ""
+        settled = ""
+        if row:
+            if row[1] == "email" and row[2] in ("uncertain", "sending"):
+                if not (row[2] == "sending" and row[0] == today.isoformat()):   # the send in progress right now
+                    unsure = row[0]
+            else:
+                settled = row[0]
+        legacy = _legacy_unsure_day(conn, debtor_id, today)
+        if legacy and legacy > settled and legacy > unsure:
+            unsure = legacy
+        if not unsure:
             return ""
-        if row[2] == "sending" and row[0] == today.isoformat():
-            return ""                                  # the send in progress right now
-        if repeat and (today - date.fromisoformat(row[0])).days >= repeat:
+        if repeat and (today - date.fromisoformat(unsure)).days >= repeat:
             return ""
-        return row[0]
+        return unsure
     finally:
         if own:
             conn.close()

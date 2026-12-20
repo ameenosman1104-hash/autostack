@@ -491,8 +491,10 @@ def _days_or(value, fallback):
 
 def _legacy_schedule(row, default_days, exact_repeat, auto_gap=None):
     """The date and cadence the old rules gave this debt, so freezing it changes nothing the owner sees.
-    auto_gap: the old automatic "remind again after" setting, when the shop had one. Automatic emails then waited for
-    the first interval step at least that far apart, so the frozen cadence never makes emails more frequent."""
+    auto_gap: the previous release's automatic "remind again after" gap (7, 14 or 30 days; 14 when never saved). An
+    automatic email then went once both the debt's date had come and that many days had passed since the last one, so
+    its real cadence was the longer of the two. Freezing that keeps automatic emails exactly as frequent as before and
+    never more frequent for the owner either."""
     mode = row["reminder_mode"] or "default"
     if mode in ("manual", "custom"):
         return (row["next_reminder_date"] or None), exact_repeat
@@ -515,15 +517,16 @@ def _legacy_schedule(row, default_days, exact_repeat, auto_gap=None):
                 nxt = base + timedelta(days=((last_day - base).days // days + 1) * days)
         except ValueError:
             pass
-    if auto_gap and auto_gap > days:
-        days = -(-auto_gap // days) * days
+    if auto_gap:
+        days = max(days, auto_gap)
     return nxt.isoformat(), days
 
 
-def ensure_unified_reminder_schema(conn, existing_shop):
+def ensure_unified_reminder_schema(conn):
     """Additive: two new debtor columns and a reminder event history table. Each open debt's current reminder date
     and cadence are written down once (the date it already shows), so later changes to the shop defaults no longer
-    move it. Reminder method stays empty on existing debts, meaning "as before". Runs inside the migration
+    move it. Reminder method stays empty on existing debts, meaning "as before" (their automatic eligibility is
+    unchanged). Shop settings are not changed: new debts default to "Remind me only". Runs inside the migration
     transaction; safe to repeat because it only acts on debts not yet written down and sets a flag last."""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(debtors)")}
     if "reminder_method" not in cols:
@@ -536,8 +539,10 @@ def ensure_unified_reminder_schema(conn, existing_shop):
         return
     settings = {k: v for k, v in conn.execute("SELECT key, value FROM settings")}
     default_days = _days_or(settings.get("default_reminder_days"), 28)
-    exact_repeat = _days_or(settings.get("auto_reminders_repeat_days"), 14)
-    auto_gap = _days_or(settings.get("auto_reminders_repeat_days"), None)
+    auto_gap = _days_or(settings.get("auto_reminders_repeat_days"), 14)
+    if auto_gap not in (7, 14, 30):                      # the previous release only accepted these, else 14
+        auto_gap = 14
+    exact_repeat = auto_gap
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""SELECT id, reminder_mode, next_reminder_date, reminder_interval_days, date_of_purchase,
                                   last_reminded FROM debtors
@@ -548,11 +553,7 @@ def ensure_unified_reminder_schema(conn, existing_shop):
         nxt, repeat = _legacy_schedule(row, default_days, exact_repeat, auto_gap)
         conn.execute("""UPDATE debtors SET reminder_mode='scheduled', next_reminder_date=?,
                         repeat_days=COALESCE(repeat_days, ?) WHERE id=?""", (nxt, repeat, row["id"]))
-    if existing_shop:
-        # New debts in an existing shop keep today's behaviour until the owner chooses otherwise.
-        conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('reminder_default_method', 'both')")
-        conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('reminder_repeat_days', ?)",
-                     (str(default_days),))
+    # No business defaults are written: new debts use "Remind me only" until the owner saves another default.
     conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, '1')", (UNIFIED_REMINDERS_FLAG,))
 
 
@@ -1425,7 +1426,7 @@ def migrate_tenant_db(tenant_id, db_path):
             raise RuntimeError(f"Notification schedule schema failed: {e}")
 
         try:
-            ensure_unified_reminder_schema(conn, existing_shop=has_tables)
+            ensure_unified_reminder_schema(conn)
         except Exception as e:
             conn.rollback()
             raise RuntimeError(f"Payment reminder schema failed: {e}")

@@ -90,16 +90,29 @@ def _fingerprint(debtor, day):
     return f"reminder:{group_key(debtor)}:{day}"
 
 
-def _today_status(tid, debtor, channel, day):
+def _legacy_fingerprint(did, day):
+    """The previous release's per-debt fingerprint, still honoured so a reminder sent before the update is seen."""
+    return f"debtor:{int(did)}:{day}"
+
+
+def _today_status(tid, debts, channel, day):
+    """'sent', 'uncertain' or None for today: this customer's reminder, or a reminder for any of these debts sent by
+    the previous release earlier today. A send that stopped part-way ('sending', not finished) counts as uncertain."""
+    prints = [_fingerprint(debts[0], day)] + [_legacy_fingerprint(d["id"], day) for d in debts]
     conn = get_conn(tid)
     try:
-        row = conn.execute("""SELECT status, updated_at FROM alert_dispatch WHERE fingerprint=? AND channel=?
-                              ORDER BY id DESC LIMIT 1""", (_fingerprint(debtor, day), channel)).fetchone()
+        rows = conn.execute(f"""SELECT status FROM alert_dispatch WHERE channel=? AND fingerprint IN
+                                ({','.join('?' * len(prints))})""", [channel] + prints).fetchall()
     except Exception:
-        row = None
+        rows = []
     finally:
         conn.close()
-    return row["status"] if row else None
+    found = {r["status"] for r in rows}
+    if "sent" in found:
+        return "sent"
+    if found & {"uncertain", "sending"}:
+        return "uncertain"
+    return None
 
 
 def _address(debtor):
@@ -178,7 +191,7 @@ def preview(tid, did, automatic=False):
     except (ValueError, KeyError, IndexError):
         result["problem"] = "The reminder template or the purchase date is not valid. Check Settings and the debt."
         return result
-    today = _today_status(tid, debtor, channel, day)
+    today = _today_status(tid, debts, channel, day)
     result.update({"message": message, "channel": channel, "channel_name": CHANNEL_NAMES[channel],
                    "recipient": recipient, "problem": problem,
                    "whatsapp_link": delivery.whatsapp_link(debtor.get("phone"), message) if len(debts) == 1 else None,
@@ -235,8 +248,14 @@ def _send(tid, debts, p, source, confirm_resend=False):
     move on the schedule of every included debt only when the email service accepted it."""
     from app.services.shop_alerts import _claim, _finish, log_attempt
     day = _shop_today(tid)
-    claimed, skipped = _claim(tid, _fingerprint(debts[0], day), "debtor_reminder", [p["channel"]], window=None,
-                              allow_after_uncertain=bool(confirm_resend))
+    earlier = _today_status(tid, debts, p["channel"], day)       # includes the previous release's records
+    if earlier == "sent":
+        skipped = {p["channel"]: {"status": "already_sent"}}
+    elif earlier == "uncertain" and not confirm_resend:
+        skipped = {p["channel"]: {"status": "already_uncertain"}}
+    else:
+        claimed, skipped = _claim(tid, _fingerprint(debts[0], day), "debtor_reminder", [p["channel"]], window=None,
+                                  allow_after_uncertain=bool(confirm_resend))
     if p["channel"] in skipped:
         skip = skipped[p["channel"]]
         text = ("A reminder was already sent to this customer today, so it was not sent again."

@@ -103,17 +103,17 @@ def test_migration_freezes_each_existing_schedule_without_changing_it(app, auth_
     count = len(list(backups.glob("*"))) if backups.exists() else 0
     get_conn(TID).close()                                        # runs the migration once
     rows = _rows(path)
-    # The shop had automatic "remind again after 30 days": emails waited for the first interval step past 30 days,
-    # so the frozen cadence is 42 (2 x 21) and 35 (5 x 7) days, never more frequent than before.
-    assert rows["Default Dan"]["next_reminder_date"] == "2026-11-22" and rows["Default Dan"]["repeat_days"] == 42
-    assert rows["Interval Ivy"]["next_reminder_date"] == "2026-12-22" and rows["Interval Ivy"]["repeat_days"] == 35
+    # The shop had automatic "remind again after 30 days": an automatic email went once the date had come AND 30 days
+    # had passed, so the real cadence was the longer of the two; it is frozen as that, never more frequent.
+    assert rows["Default Dan"]["next_reminder_date"] == "2026-11-22" and rows["Default Dan"]["repeat_days"] == 30
+    assert rows["Interval Ivy"]["next_reminder_date"] == "2026-12-22" and rows["Interval Ivy"]["repeat_days"] == 30
     assert rows["Manual Max"]["next_reminder_date"] == "2027-01-13" and rows["Manual Max"]["repeat_days"] == 30
     assert rows["Manual Max"]["reminders_paused_until"] == "2027-02-01"           # paused state kept
     assert rows["Undated Una"]["next_reminder_date"] is None                      # nothing invented
     assert all(r["reminder_mode"] == "scheduled" and r["reminder_method"] is None for r in rows.values())
     assert all(r["amount_owed"] == 800 for r in rows.values())                    # financial fields untouched
-    assert get_setting(TID, "reminder_default_method") == "both"                  # existing shop: as before
-    assert get_setting(TID, "reminder_repeat_days") == "21"
+    assert get_setting(TID, "reminder_default_method", "") == ""                  # settings untouched:
+    assert rs.defaults(TID)["method"] == "internal"                               # new debts: Remind me only
     assert len(list(backups.glob("*"))) == count + 1                              # verified backup first
     save_setting(TID, "default_reminder_days", "60")                              # defaults no longer move them
     get_conn(TID).close()                                                         # and running again changes nothing
@@ -565,3 +565,55 @@ def test_the_reminder_panel_in_a_browser(live, outbox, viewport):
         assert page.evaluate("document.documentElement.scrollWidth") <= viewport["width"] + 1
         assert not errors, errors
         browser.close()
+
+
+# ── Deployment day: records written by the previous release ────────────────
+
+def _old_record(did, day, status):
+    conn = get_conn(TID)
+    conn.execute("""CREATE TABLE IF NOT EXISTS alert_dispatch (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    fingerprint TEXT NOT NULL, alert_type TEXT, channel TEXT NOT NULL, status TEXT NOT NULL,
+                    message TEXT, created_at TEXT, updated_at TEXT, UNIQUE(fingerprint, channel))""")
+    conn.execute("""INSERT INTO alert_dispatch (fingerprint, alert_type, channel, status, created_at, updated_at)
+                    VALUES (?, 'debtor_reminder', 'email', ?, datetime('now'), datetime('now'))""",
+                 (f"debtor:{did}:{day}", status))
+    conn.commit(); conn.close()
+
+
+def test_an_old_release_send_today_blocks_the_whole_customer_email(auto_on, outbox, clock):
+    cid = customer("Old Olga", "olga@x.test")
+    a = debt("Old Olga", "olga@x.test", 800, "2026-11-01", "2026-12-10", customer_id=cid)
+    b = debt("Old Olga", "olga@x.test", 300, "2026-11-15", "2026-12-21", customer_id=cid)
+    agree(a); agree(b)
+    _old_record(a, MONDAY, "sent")                     # the old release emailed debt a this morning
+    clock.set(MONDAY, "09:05")
+    auto.run_reminders(TID)
+    assert not emails_to(outbox, "olga@x.test")
+    assert debtor_reminders.preview(TID, b)["today"] == "already_sent"
+    assert debtor_reminders.send(TID, b)["status"] == "already_sent"
+    assert get_debtor(TID, b)["next_reminder_date"] == "2026-12-21"
+
+
+def test_an_old_release_unsure_send_today_needs_the_owner_to_confirm(auto_on, outbox, clock):
+    did = debt("Unsure Ursula", "urs@x.test", 400, "2026-11-01", "2026-12-15")
+    agree(did)
+    _old_record(did, MONDAY, "uncertain")
+    clock.set(MONDAY, "09:05")
+    auto.run_reminders(TID)
+    assert not outbox.emails                                                      # never automatic
+    p = debtor_reminders.preview(TID, did)
+    assert p["today"] == "uncertain"
+    assert debtor_reminders.send(TID, did, token=p["token"])["status"] == "already_uncertain"
+    assert debtor_reminders.send(TID, did, token=p["token"], confirm_resend=True)["ok"]   # owner checked
+    assert len(emails_to(outbox, "urs@x.test")) == 1
+
+
+def test_an_old_release_unsure_send_on_an_earlier_day_still_blocks_automatic_resends(auto_on, outbox, clock):
+    did = debt("Earlier Eve", "eve@x.test", 400, "2026-11-01", "2026-12-15", repeat=14)
+    agree(did)
+    _old_record(did, "2026-12-14", "sending")                                    # stopped part-way, never finished
+    clock.set(MONDAY, "09:05")
+    auto.run_reminders(TID)
+    assert not outbox.emails
+    assert "2026-12-14 may have been sent" in auto.reminder_problem(TID, get_debtor(TID, did), date(2026, 12, 21))
+    assert auto.reminder_problem(TID, get_debtor(TID, did), date(2026, 12, 28)) is None   # after its repeat
