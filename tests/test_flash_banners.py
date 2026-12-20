@@ -8,11 +8,18 @@ from tests.test_dashboard_carousel_upload import _login, live  # noqa: F401
 from tests.test_supplier_invoices_phase1 import app, client, auth_headers  # noqa: F401
 
 BANNER = ".flash-container .alert"
+CONTRAST = """e => {
+  const rgb = c => c.match(/[0-9.]+/g).slice(0, 3).map(Number);
+  const lum = c => { const v = rgb(c).map(x => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+                     return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+  const s = getComputedStyle(e), a = lum(s.color), b = lum(s.backgroundColor);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}"""
 
 
 @pytest.mark.parametrize("category, colour, wait", [
     ("success", "alert-success", "4000"), ("info", "alert-info", "5000"), ("message", "alert-info", "5000"),
-    ("warning", "alert-info", None), ("danger", "alert-danger", None), ("error", "alert-info", None),
+    ("warning", "alert-warning", None), ("danger", "alert-danger", None), ("error", "alert-info", None),
 ])
 def test_each_kind_of_banner_gets_the_right_timing_and_keeps_its_colour(client, auth_headers, category, colour, wait):
     with client.session_transaction() as s:
@@ -61,6 +68,11 @@ def test_banners_fade_or_stay_in_a_browser(live, viewport):
         page.wait_for_timeout(6500)
         expect(warning).to_be_visible()
         expect(page.locator(BANNER, has_text="Settings saved.")).to_have_count(0)
+        assert "alert-warning" in warning.get_attribute("class")         # yellow
+        for theme in ("dark", "light"):                                 # readable text in both themes
+            page.evaluate(f"document.documentElement.setAttribute('data-bs-theme', '{theme}')")
+            assert warning.evaluate(CONTRAST) >= 7, theme
+        page.evaluate("document.documentElement.setAttribute('data-bs-theme', 'dark')")
         warning.locator(".btn-close").click()                           # the manual close still works
         expect(warning).to_have_count(0)
 
@@ -105,3 +117,4 @@ def test_pointing_at_a_banner_pauses_it_on_desktop(live):
         expect(saved).to_have_count(0, timeout=6000)                    # then finishes its countdown
         assert not errors, errors
         browser.close()
+

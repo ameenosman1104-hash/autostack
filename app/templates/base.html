@@ -119,6 +119,11 @@
     .page-title { font-size:1.1rem; font-weight:700; color:var(--accent-primary); margin-bottom:1.2rem; }
     .flash-container { position:fixed; top:70px; right:1rem; z-index:9999; min-width:280px; }
     .flash-container .alert.fade { transition:opacity .6s ease; }
+    /* Floating warning banners: solid yellow so the text stays readable over any page (dark and light themes).
+       !important because theme-overrides.css forces every .alert-warning colour. */
+    .flash-container .alert-warning { background:#3d2e06 !important; color:#fde68a !important; border:1px solid #f59e0b !important; }
+    [data-bs-theme="light"] .flash-container .alert-warning { background:#fff4cc !important; color:#713f12 !important; border:1px solid #d97706 !important; }
+    [data-bs-theme="light"] .flash-container .alert-warning .btn-close { filter:none; }
 
     /* MOBILE FIRST - Hide sidebar on all screens by default */
     @media (max-width: 1200px) {
@@ -365,7 +370,7 @@
     {% for cat, msg in messages %}
       {# Success closes itself after 4 s and information after 5 s; warnings and errors stay until closed. #}
       {% set autohide = 4000 if cat == 'success' else (5000 if cat in ('info', 'message') else 0) %}
-      <div class="alert alert-{{ 'danger' if cat=='danger' else ('success' if cat=='success' else 'info') }} alert-dismissible fade show shadow" role="alert"{% if autohide %} data-autohide="{{ autohide }}"{% endif %}>
+      <div class="alert alert-{{ 'danger' if cat=='danger' else ('success' if cat=='success' else ('warning' if cat=='warning' else 'info')) }} alert-dismissible fade show shadow" role="alert"{% if autohide %} data-autohide="{{ autohide }}"{% endif %}>
         {{ msg }}
         <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
       </div>
