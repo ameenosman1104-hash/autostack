@@ -334,7 +334,7 @@ def test_settings_reminder_preview_and_log_in_a_browser(live, outbox, viewport):
         browser, page, errors = _login(p, live, viewport)
         page.goto(live["base"] + "/settings/")
         expect(page.locator("#businessNotifications")).to_be_visible()
-        expect(page.locator("#debtorReminders")).to_be_visible()
+        expect(page.locator("#paymentReminders")).to_be_visible()
         expect(page.locator(".alert-template")).to_have_count(6)
         page.locator('.test-row[data-test-channel="email"] .test-send').click()
         expect(page.locator('.test-row[data-test-channel="email"] .test-result')).to_contain_text("Sent.")
@@ -347,7 +347,7 @@ def test_settings_reminder_preview_and_log_in_a_browser(live, outbox, viewport):
 
         did = debtor_id("Overdue Owen")
         page.goto(live["base"] + "/debtors/")
-        page.locator(f'button[onclick="sendReminder({did})"]').click()
+        page.locator(f'table button[onclick="sendReminder({did})"]').click()
         modal = page.locator("#reminderModal")
         expect(modal.locator(".rm-to")).to_have_text("owen@customer.test")
         expect(modal.locator(".rm-message")).to_contain_text("R 1,500.00")
@@ -408,13 +408,18 @@ def test_whatsapp_customers_are_never_sent_reminders_automatically(shop, outbox)
     assert shop.post(f"/debtors/{did}/whatsapp-opened").json["ok"]
 
 
-def run_batch():
-    from app.reminder_scheduler import check_and_send_reminders
-    save_setting(TID, "reminders_enabled", "1")
-    return check_and_send_reminders(TID)
+def run_automatic(today):
+    """The automatic reminder path for every eligible debt (the old batch route was retired; this is its replacement)."""
+    from app.services import auto_notifications as auto, debtor_reminders
+    results = []
+    for _, debtor in auto.eligible_groups(TID, today):
+        results.append(debtor_reminders.send_automatic(TID, debtor["id"]))
+    return results
 
 
-def test_batch_reminders_use_the_same_safeguards(shop, outbox):
+def test_automatic_reminders_use_the_same_safeguards(shop, outbox, monkeypatch):
+    from datetime import date
+    from app.services import consent, debtor_reminders
     conn = get_conn(TID)
     rows = [("Cancelled Carl", "carl@customer.test", "", "email"), ("Waived Wendy", "wendy@customer.test", "", "email"),
             ("No Email Nick", "", "", "email"), ("Whatsapp Wanda", "", "+27 83 555 0000", "whatsapp")]
@@ -425,15 +430,20 @@ def test_batch_reminders_use_the_same_safeguards(shop, outbox):
     from app.tenant_db import cancel_debtor
     cancel_debtor(TID, debtor_id("Cancelled Carl"), "Entered twice", "owner")
     waive_debt(TID, debtor_id("Waived Wendy"), 400, "bad_debt", "Customer left town", "owner", "waiver-key-3")
-    first = run_batch()
+    for name in ("Overdue Owen", "Cancelled Carl", "Waived Wendy"):        # even with agreement on record
+        debtor = get_debtor(TID, debtor_id(name))
+        consent.record(TID, debtor, "email", "given", debtor["email"], "owner")
+    from app.services.debtor_reminders import _shop_today
+    today = date.fromisoformat(_shop_today(TID))
+    first = run_automatic(today)
     assert [to for to, _ in outbox.emails] == ["owen@customer.test"]          # only the open, due, emailable debt
-    assert first["sent"] == 1 and not outbox.whatsapp
-    again = run_batch()                                                      # same day: nothing sent twice
-    assert again["sent"] == 0 and len(outbox.emails) == 1
+    assert [r["status"] for r in first] == ["accepted"] and not outbox.whatsapp
+    again = run_automatic(today)                                             # same day: nothing sent twice
+    assert again == [] and len(outbox.emails) == 1
     manual = shop.post(f"/debtors/{debtor_id('Overdue Owen')}/send", json={"bulk": True}).json
-    assert manual["status"] == "already_sent" and len(outbox.emails) == 1    # "Send selected" is guarded too
+    assert manual["status"] == "already_sent" and len(outbox.emails) == 1    # manual sending is guarded too
     rows = log_rows("Payment reminder")
-    assert [(r["recipient"], r["source"], r["outcome"]) for r in rows] == [("owen@customer.test", "batch", "accepted")]
+    assert [(r["recipient"], r["source"], r["outcome"]) for r in rows] == [("owen@customer.test", "automatic", "accepted")]
 
 
 def test_log_migration_keeps_every_record_and_can_run_again(app, auth_headers):

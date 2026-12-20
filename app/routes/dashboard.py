@@ -142,7 +142,9 @@ def index():
     slide_slots = {s["slot"]: s for s in with_slots(slides)}
 
     # Needs Attention metrics
-    overdue_count = count_overdue_debtors(tid)
+    from ..services.debtor_reminders import due_for_owner
+    reminders_due = due_for_owner(tid)          # the same list as the Debtors page
+    overdue_count = len(reminders_due)
     partially_paid_count = count_partially_paid_debtors(tid)
 
     # POS Sales Overview metrics
@@ -153,7 +155,7 @@ def index():
     no_selling_price_count = _get_products_without_selling_price(tid)
 
     return render_template("dashboard.html", stats=stats, low=low, slides=slides, slide_slots=slide_slots,
-                          overdue_count=overdue_count,
+                          overdue_count=overdue_count, reminders_due=reminders_due,
                           partially_paid_count=partially_paid_count,
                           todays_sales=todays_sales,
                           todays_transaction_count=todays_transaction_count,

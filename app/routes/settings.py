@@ -16,7 +16,6 @@ ALL_KEYS = [
     "callmebot_api_key",
     "notification_message",
     "debt_reminder_template",
-    "default_reminder_days",
     "reminders_enabled",
 ]
 
@@ -26,12 +25,14 @@ ALL_KEYS = [
 def index():
     tid = current_user.tenant_id
     if request.method == "POST":
-        from ..validation import reminder_interval
-        try:
-            reminder_interval(request.form.get("default_reminder_days", "28"))
-        except ValueError:
-            flash("Reminder interval must be between 1 and 365 days.", "danger")
-            return redirect(url_for("settings.index"))
+        from ..services import reminder_schedule
+        reminder_defaults = {}
+        if "default_reminder_days" in request.form:
+            try:
+                reminder_defaults = reminder_schedule.parse_defaults(request.form)
+            except reminder_schedule.ScheduleError as exc:
+                flash(f"{exc} Nothing was saved.", "danger")
+                return redirect(url_for("settings.index"))
         from ..services import alert_templates
         templates = {}
         for kind in alert_templates.ORDER:             # check every alert message before saving anything
@@ -81,6 +82,9 @@ def index():
                 print(f"[SETTINGS] Saved {key}: {value}")
         for field, text in templates.items():
             save_setting(tid, field, text)
+        # Business defaults apply to new debts only; every existing debt keeps its own saved schedule.
+        for key, value in reminder_defaults.items():
+            save_setting(tid, key, value)
         # Switching automatic sending on needs a passed test with the details just saved; otherwise it stays off.
         if automatic:
             groups = [("alerts", [k for k in automatic if k.startswith("auto_alert_") and k.endswith("_enabled")]),
@@ -96,14 +100,6 @@ def index():
                     flash(str(exc), "warning")
             for key, value in automatic.items():
                 save_setting(tid, key, value)
-        from ..tenant_db import get_all_debtors, calculate_next_reminder
-        for debtor in get_all_debtors(tid):
-            if debtor.get("reminder_mode", "default") == "default":
-                try:
-                    calculate_next_reminder(tid, debtor["id"])
-                except (ValueError, TypeError):
-                    # Invalid date_of_purchase (None or unparseable) should not crash settings save
-                    flash("A debtor has an invalid purchase date; its reminder was not changed.", "warning")
         flash("Settings saved.", "success")
         return redirect(url_for("settings.index"))
     settings = get_all_settings(tid)
@@ -113,7 +109,11 @@ def index():
                   "text": alert_templates.saved(tid, kind), "default": info["default"], "required": info["required"]}
                  for kind, info in alert_templates.TEMPLATES.items()]
     from ..services.auto_notifications import settings_view
+    from ..services import reminder_schedule
     return render_template("settings.html", s=settings, alert_templates=templates,
+                           reminder_defaults=reminder_schedule.defaults(tid), reminder_methods=reminder_schedule.METHODS,
+                           reminder_method_help=reminder_schedule.METHOD_HELP,
+                           first_choices=reminder_schedule.FIRST_CHOICES, repeat_choices=reminder_schedule.REPEAT_CHOICES,
                            placeholders=alert_templates.PLACEHOLDERS, test_channels=test_channels(tid),
                            auto=settings_view(tid))
 
@@ -193,26 +193,3 @@ def test_email():
         return jsonify(ok=False, msg=f"Error: {str(e)}")
 
 
-@settings_bp.route("/send-reminders", methods=["POST"])
-@login_required
-def send_reminders():
-    """Manually trigger reminder dispatch for this business."""
-    tid = current_user.tenant_id
-
-    try:
-        from ..reminder_scheduler import check_and_send_reminders
-        stats = check_and_send_reminders(tid)
-
-        if isinstance(stats.get("skipped"), str):
-            return jsonify(ok=False, msg=stats["skipped"])
-
-        message = f"Sent {stats['sent']} reminder(s)"
-        if stats["failed"] > 0:
-            message += f", {stats['failed']} failed"
-        if stats["errors"]:
-            message += f"\nErrors: {'; '.join(stats['errors'][:3])}"
-
-        return jsonify(ok=True, msg=message, stats=stats)
-
-    except Exception as e:
-        return jsonify(ok=False, msg=f"Error sending reminders: {str(e)}")

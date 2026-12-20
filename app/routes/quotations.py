@@ -6,6 +6,7 @@ from flask_login import current_user, login_required
 
 from ..services import quotation_output as output
 from ..services import quotations as engine
+from ..services import reminder_schedule
 from ..tenant_db import get_all_settings, get_setting, save_setting
 
 quotations_bp = Blueprint("quotations", __name__)
@@ -99,6 +100,7 @@ def view(qid):
     return render_template("quotation_view.html", q=detail, shop=shop, wa_url=wa_url, wa_error=wa_error, invoice_no=invoice_no,
                            linked_customer=linked, customer_suggestions=suggestions,
                            can_convert=_can_convert(),
+                           reminder=reminder_schedule.panel(current_user.tenant_id),
                            statuses=engine.TRANSITIONS.get(detail["header"]["status"], set()))
 
 
@@ -181,7 +183,10 @@ def convert(qid):
     if not _can_convert():
         return _error("You are not authorised to convert quotations to sales", 403)
     data = request.get_json(silent=True) or {}
-    result = engine.convert_to_sale(current_user.tenant_id, qid, _actor(), data.get("payment_method", "cash"))
+    from ..services.reminder_schedule import choice_from
+    method = data.get("payment_method", "cash")
+    reminder = choice_from(data["reminder"]) if method == "credit" and isinstance(data.get("reminder"), dict) else None
+    result = engine.convert_to_sale(current_user.tenant_id, qid, _actor(), method, reminder=reminder)
     result["url"] = url_for("quotations.view", qid=qid)
     return jsonify(result), (200 if result.get("duplicate") else 201)
 

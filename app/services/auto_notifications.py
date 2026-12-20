@@ -33,7 +33,6 @@ ALERT_DEFAULTS = {
 ALERT_TIMES = tuple(f"{h:02d}:{m:02d}" for h in range(6, 21) for m in (0, 30) if (h, m) <= (20, 0))
 REMINDER_TIMES = tuple(f"{h:02d}:{m:02d}" for h in range(8, 18) for m in (0, 30))   # 08:00-17:30; none at 18:00
 REMINDER_LAST_HOUR = (18, 0)            # customer reminders are only sent before 18:00
-REPEAT_CHOICES = (7, 14, 30)
 DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT = 20, 1, 100
 GRACE = timedelta(hours=2)
 RUN_BUDGET = timedelta(minutes=10)      # one reminder run never holds the scheduler longer than this
@@ -69,14 +68,9 @@ def reminder_schedule(tid):
         limit = int(get_setting(tid, "auto_reminders_daily_limit", "") or DEFAULT_LIMIT)
     except ValueError:
         limit = DEFAULT_LIMIT
-    try:
-        repeat = int(get_setting(tid, "auto_reminders_repeat_days", "") or 14)
-    except ValueError:
-        repeat = 14
     at = get_setting(tid, "auto_reminders_time", "") or "09:00"
     return {"enabled": get_setting(tid, "auto_reminders_enabled", "0") == "1",
             "time": at if at in REMINDER_TIMES else "09:00",
-            "repeat_days": repeat if repeat in REPEAT_CHOICES else 14,
             "daily_limit": min(MAX_LIMIT, max(MIN_LIMIT, limit))}
 
 
@@ -101,14 +95,11 @@ def parse_form(tid, form):
     time = form.get("auto_reminders_time", "09:00")
     if time not in REMINDER_TIMES:
         raise ScheduleError("Choose a reminder time between 08:00 and 17:30 (reminders stop at 18:00).")
-    repeat = form.get("auto_reminders_repeat_days", "14")
-    if repeat not in tuple(str(r) for r in REPEAT_CHOICES):
-        raise ScheduleError("Choose how often to remind overdue customers again: every 7, 14 or 30 days.")
     limit = str(form.get("auto_reminders_daily_limit", DEFAULT_LIMIT)).strip()
     if not limit.isdigit() or not MIN_LIMIT <= int(limit) <= MAX_LIMIT:
         raise ScheduleError(f"The daily reminder limit must be a whole number from {MIN_LIMIT} to {MAX_LIMIT}.")
     values.update({"auto_reminders_enabled": "1" if form.get("auto_reminders_enabled") == "1" else "0",
-                   "auto_reminders_time": time, "auto_reminders_repeat_days": repeat,
+                   "auto_reminders_time": time,
                    "auto_reminders_daily_limit": str(int(limit))})
     return values
 
@@ -228,9 +219,11 @@ def finish(tid, job, slot, status, detail=""):
         conn.close()
 
 
-def claim_reminder(tid, debtor_id, slot, limit):
-    """Claim one customer reminder within today's limit. The count and the insert happen under one write lock, so
-    two processes together can never pass the limit. Returns 'claimed', 'limit' or 'taken'."""
+def claim_reminder(tid, group, slot, limit):
+    """Claim one customer's reminder email within today's limit (group: a customer group key, or a debt id). The
+    count and the insert happen under one write lock, so two processes together can never pass the limit. Returns
+    'claimed', 'limit' or 'taken'."""
+    group = f"debt:{int(group)}" if isinstance(group, int) or str(group).isdigit() else str(group)
     conn = get_conn(tid)
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -240,7 +233,7 @@ def claim_reminder(tid, debtor_id, slot, limit):
             conn.rollback()
             return "limit"
         cur = conn.execute("""INSERT OR IGNORE INTO scheduled_sends (job, slot, status, claimed_at_utc)
-                              VALUES (?,?, 'claimed', ?)""", (f"reminder:{int(debtor_id)}", slot,
+                              VALUES (?,?, 'claimed', ?)""", (f"reminder:{group}", slot,
                                                               shop_time.utc_timestamp()))
         conn.commit()
         return "claimed" if cur.rowcount == 1 else "taken"
@@ -354,16 +347,19 @@ def _send_alert(tid, kind, job, slot, schedule, now, shop_alerts):
 
 # ── Customer reminders ─────────────────────────────────────────────────────
 
-def reminder_problem(tid, debtor, today, repeat_days, conn=None):
-    """Why this debt must not get an automatic reminder today, or None. Checked when choosing who to remind and
-    again immediately before sending."""
-    from app.services import consent
+def reminder_problem(tid, debtor, today, repeat_days=None, conn=None):
+    """Why this debt must not get an automatic email today, or None. Checked when choosing who to remind and again
+    immediately before sending."""
+    from app.services import consent, reminder_schedule as rs
     from app.services.debt_notifier import _extract_email
     from app.services.debtor_reminders import refusal
     from app.services.delivery import email_sender_problem
     closed = refusal(debtor)
     if closed:
         return closed
+    method = rs.method_of(debtor)
+    if method not in rs.AUTOMATIC:
+        return f"This debt is set to {rs.METHODS[method]}, so it is not emailed automatically."
     if (debtor.get("notify_method") or "email") != "email":
         return "The customer prefers WhatsApp or SMS; automatic reminders are email only for now."
     paused = debtor.get("reminders_paused_until")
@@ -374,67 +370,82 @@ def reminder_problem(tid, debtor, today, repeat_days, conn=None):
         return "No email address is saved."
     if not consent.has_consent(tid, debtor, "email", address, conn):
         return "The customer has not agreed to automatic email reminders."
-    try:
-        due = reminder_date(debtor, get_setting(tid, "default_reminder_days", "28"))
-    except (ValueError, TypeError):
-        return "The reminder date cannot be worked out (check the purchase date)."
-    if not due or date.fromisoformat(due) > today:
+    due = rs.next_of(tid, debtor)
+    if not due:
+        return "No further reminders are scheduled."
+    if date.fromisoformat(due) > today:
         return "The reminder date has not arrived."
-    last = max(str(debtor.get("last_reminded") or "")[:10], _last_unsure_attempt(debtor["id"], today, conn, tid))
-    if last and (today - date.fromisoformat(last)).days < repeat_days:
-        return f"Reminded on {last}; the next reminder is due after {repeat_days} days."
+    unsure = _last_unsure_attempt(debtor["id"], today, conn, tid, rs.repeat_of(tid, debtor))
+    if unsure:
+        return (f"An earlier reminder on {unsure} may have been sent; it is not sent again automatically. Check with "
+                "the customer, then send it yourself if needed.")
     problem = email_sender_problem(tid)
     if problem:
         return problem
     return None
 
 
-def _last_unsure_attempt(debtor_id, today, conn=None, tid=None):
-    """The latest day a reminder to this customer may have gone without confirmation (not sure, or stopped while
-    sending). It counts as reminded, so an unsure send is never repeated automatically before the normal interval."""
+def _last_unsure_attempt(debtor_id, today, conn=None, tid=None, repeat=0):
+    """The day of an earlier email to this debt that may have gone without confirmation (not sure, or stopped while
+    sending), when nothing has settled it since. It blocks automatic emails for the repeat interval (indefinitely
+    for remind once only), so an unsure send never turns into repeated emails."""
     own = conn is None
     conn = conn or get_conn(tid)
     try:
-        days = [r[0] for r in conn.execute(
-            """SELECT MAX(slot) FROM scheduled_sends WHERE job=?
-               AND (status='uncertain' OR (status='claimed' AND slot < ?))""",
-            (f"reminder:{int(debtor_id)}", today.isoformat()))]   # today's own claim is the send in progress
-        try:
-            days += [r[0].split(":")[2] for r in conn.execute(
-                "SELECT fingerprint FROM alert_dispatch WHERE fingerprint LIKE ? AND status='uncertain'",
-                (f"debtor:{int(debtor_id)}:%",))]
-        except Exception:
-            pass                                       # no ledger table yet
-        return max([d for d in days if d] or [""])
+        row = conn.execute("""SELECT day, kind, outcome FROM reminder_events WHERE debtor_id=?
+                              AND (kind='marked' OR kind='schedule' OR (kind='email' AND outcome IN
+                                   ('accepted', 'uncertain', 'sending')))
+                              ORDER BY id DESC LIMIT 1""", (int(debtor_id),)).fetchone()
+        if not row or row[1] != "email" or row[2] == "accepted":
+            return ""
+        if row[2] == "sending" and row[0] == today.isoformat():
+            return ""                                  # the send in progress right now
+        if repeat and (today - date.fromisoformat(row[0])).days >= repeat:
+            return ""
+        return row[0]
     finally:
         if own:
             conn.close()
 
 
 def eligible_reminders(tid, today=None):
-    """(eligible debts oldest reminder date first, counts of those left out by reason)."""
+    """(eligible debts, oldest reminder date first; counts of those left out by reason)."""
+    from app.services import reminder_schedule as rs
     today = today or shop_now().date()
-    repeat = reminder_schedule(tid)["repeat_days"]
-    default_days = get_setting(tid, "default_reminder_days", "28")
-    chosen, left_out = [], {"not_agreed": 0, "other_channel": 0, "not_due": 0, "other": 0}
+    chosen, left_out = [], {"not_agreed": 0, "other_channel": 0, "not_due": 0, "not_automatic": 0, "other": 0}
     conn = get_conn(tid)
     try:
         for debtor in get_all_debtors(tid, show_paid=False):
-            problem = reminder_problem(tid, debtor, today, repeat, conn)
+            problem = reminder_problem(tid, debtor, today, conn=conn)
             if problem is None:
-                chosen.append((reminder_date(debtor, default_days), debtor["id"], debtor))
+                chosen.append((rs.next_of(tid, debtor), debtor["id"], debtor))
             elif "not agreed" in problem:
                 left_out["not_agreed"] += 1
             elif "prefers WhatsApp" in problem:
                 left_out["other_channel"] += 1
-            elif "not arrived" in problem or problem.startswith("Reminded on"):
+            elif "not arrived" in problem or "No further" in problem:
                 left_out["not_due"] += 1
+            elif "not emailed automatically" in problem:
+                left_out["not_automatic"] += 1
             else:
                 left_out["other"] += 1
     finally:
         conn.close()
     chosen.sort(key=lambda item: (item[0], item[1]))
     return [d for _, _, d in chosen], left_out
+
+
+def eligible_groups(tid, today=None):
+    """Eligible debts grouped into one email per customer, oldest reminder date first."""
+    from app.services.debtor_reminders import group_key
+    debts, _ = eligible_reminders(tid, today)
+    seen, groups = set(), []
+    for debtor in debts:
+        key = group_key(debtor)
+        if key not in seen:
+            seen.add(key)
+            groups.append((key, debtor))
+    return groups
 
 
 def in_customer_hours(now):
@@ -465,21 +476,20 @@ def run_reminders(tid, now=None):
     stopped = ""
     started = shop_time.utc_now()
     try:
-        debtors, _ = eligible_reminders(tid, now.date())
-        for debtor in debtors:
+        for group, debtor in eligible_groups(tid, now.date()):
             if shop_time.utc_now() - started > RUN_BUDGET:
                 stopped = " Stopped after 10 minutes; the rest wait for the next run."
                 break
             if not in_customer_hours(shop_now()):
                 stopped = " Stopped at 18:00; the rest wait for the next run."
                 break
-            taken = claim_reminder(tid, debtor["id"], slot, schedule["daily_limit"])
+            taken = claim_reminder(tid, group, slot, schedule["daily_limit"])
             if taken == "limit":
                 stopped = f" Daily limit of {schedule['daily_limit']} reached; the rest wait for the next run."
                 break
             if taken == "taken":
                 continue
-            status, detail = _send_reminder(tid, debtor["id"], slot, schedule, debtor_reminders)
+            status, detail = _send_reminder(tid, debtor["id"], group, slot, debtor_reminders)
             counts[status] = counts.get(status, 0) + 1
     except Exception as exc:
         stopped = f" Stopped with {type(exc).__name__}."
@@ -489,18 +499,18 @@ def run_reminders(tid, now=None):
     return counts
 
 
-def _send_reminder(tid, debtor_id, slot, schedule, debtor_reminders):
-    job = f"reminder:{int(debtor_id)}"
+def _send_reminder(tid, debtor_id, group, slot, debtor_reminders):
+    job = f"reminder:{group}"
     try:
-        result = debtor_reminders.send(tid, debtor_id, source="automatic", automatic=True,
-                                       repeat_days=schedule["repeat_days"])
+        result = debtor_reminders.send_automatic(tid, debtor_id)
     except (debtor_reminders.ReminderError, debtor_reminders.NotFound) as exc:
         finish(tid, job, slot, "skipped", str(exc))
         return "skipped", str(exc)
     except Exception as exc:
         finish(tid, job, slot, "uncertain", f"Stopped with {type(exc).__name__}; not sent again.")
         return "uncertain", ""
-    status = {"accepted": "sent", "failed": "failed", "uncertain": "uncertain"}.get(result["status"], "skipped")
+    status = {"accepted": "sent", "failed": "failed", "uncertain": "uncertain",
+              "already_uncertain": "uncertain"}.get(result["status"], "skipped")
     finish(tid, job, slot, status, result["msg"])
     return status, result["msg"]
 
@@ -521,14 +531,15 @@ def settings_view(tid):
     alerts = [dict(alert_schedule(tid, kind), last=_describe_run(last_run(tid, f"alert:{kind}")))
               for kind in ALERT_KINDS]
     reminders = reminder_schedule(tid)
-    eligible, left_out = eligible_reminders(tid)
+    _, left_out = eligible_reminders(tid)
+    groups = eligible_groups(tid)
     reminders.update(
-        last=_describe_run(last_run(tid, "reminders")), eligible=len(eligible),
-        first_day=min(len(eligible), reminders["daily_limit"]),
-        backlog=max(0, len(eligible) - reminders["daily_limit"]), left_out=left_out)
+        last=_describe_run(last_run(tid, "reminders")), eligible=len(groups),
+        first_day=min(len(groups), reminders["daily_limit"]),
+        backlog=max(0, len(groups) - reminders["daily_limit"]), left_out=left_out)
     return {"alerts": alerts, "reminders": reminders, "alert_problem": alert_requirement(tid),
             "reminder_problem": reminder_requirement(tid), "weekdays": WEEKDAYS, "alert_times": ALERT_TIMES,
-            "reminder_times": REMINDER_TIMES, "repeat_choices": REPEAT_CHOICES, "min_limit": MIN_LIMIT,
+            "reminder_times": REMINDER_TIMES, "min_limit": MIN_LIMIT,
             "max_limit": MAX_LIMIT}
 
 

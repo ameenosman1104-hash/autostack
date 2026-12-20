@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_reminder_panel.html" import reminder_panel %}
 {% block content %}
 {% set h = data['job']['header'] %}
 {% set sym = 'R' %}
@@ -96,12 +97,18 @@
       <input type="checkbox" id="payConfirmed" style="width:1.1em !important;height:1.1em !important;margin:.2em 0 0;flex:none">
       <span>I confirm that staff received this card or EFT payment. <strong>Manual confirmation, not bank verification.</strong></span>
     </label>
-    <div id="creditNote" class="small text-muted mt-2 d-none">Credit records an unpaid invoice and a debtor for this customer, as on the POS.</div>
+    <div id="creditNote" class="small text-muted mt-2 d-none">Credit records an unpaid invoice and a debtor for this customer, as on the POS.
+      <div class="mt-2" id="jobReminder">
+        <input type="hidden" id="jobCustomerId" value="{{ h.customer_id or '' }}">
+        {{ reminder_panel(reminder, 'new', customer='#jobCustomerId', compact=True) }}
+      </div>
+    </div>
   </div></div>
 
   <button type="button" class="btn btn-primary btn-lg w-100" id="convertBtn" {% if not data['can_convert'] %}disabled{% endif %}>Create invoice</button>
 </div>
 
+<script src="{{ url_for('static', filename='js/reminder-panel.js') }}"></script>
 <script>
   const jobId = {{ h.id }};
   const convertUrl = '{{ url_for("job_cards.index") }}' + jobId + '/convert';
@@ -113,6 +120,7 @@
     const m = selectedPayment();
     document.getElementById('payConfirmBox').classList.toggle('d-none', !(m === 'card' || m === 'eft'));
     document.getElementById('creditNote').classList.toggle('d-none', m !== 'credit');
+    if (m === 'credit' && window.ReminderPanel) ReminderPanel.refresh(document.querySelector('#jobReminder [data-reminder-panel]'));
   };
   document.querySelectorAll('input[name="payment"]').forEach((r) => r.addEventListener('change', refreshPayment));
   refreshPayment();
@@ -126,6 +134,12 @@
       payment_confirmed: document.getElementById('payConfirmed').checked,
       confirm_price_changes: priceBox ? priceBox.checked : false,
     };
+    if (method === 'credit' && window.ReminderPanel) {
+      const panel = document.querySelector('#jobReminder [data-reminder-panel]');
+      const problem = ReminderPanel.validate(panel);
+      if (problem) { showError(problem); return; }
+      body.reminder = ReminderPanel.value(panel);
+    }
     if ((method === 'card' || method === 'eft') && !body.payment_confirmed) {
       showError('Confirm that staff received the ' + method.toUpperCase() + ' payment. This is a manual confirmation, not bank verification.');
       return;

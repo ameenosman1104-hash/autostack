@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_reminder_panel.html" import reminder_panel %}
 {% block content %}
 <div class="page-title">{{ 'Edit Debtor' if debtor else 'Add Debtor' }}</div>
 <div class="card" style="max-width:600px;">
@@ -30,7 +31,7 @@
         </div>
         <div class="col">
           <label class="form-label fw-semibold">Email</label>
-          <input type="email" name="email" class="form-control" value="{{ debtor.email if debtor else '' }}">
+          <input type="email" name="email" id="debtorEmail" class="form-control" value="{{ debtor.email if debtor else '' }}">
         </div>
       </div>
       <div class="row g-3 mb-3">
@@ -42,25 +43,16 @@
         </div>
         <div class="col">
           <label class="form-label fw-semibold">Date of Purchase *</label>
-          <input type="date" name="date_of_purchase" class="form-control" value="{{ debtor.date_of_purchase if debtor else today }}">
+          <input type="date" name="date_of_purchase" id="debtorPurchaseDate" class="form-control" value="{{ debtor.date_of_purchase if debtor else today }}">
         </div>
       </div>
       <div class="mb-3">
         <label class="form-label fw-semibold">Products Owed</label>
         <input type="text" name="products_owed" class="form-control" value="{{ debtor.products_owed if debtor else '' }}" placeholder="e.g. 195/60R15, BMW 320d tyres">
       </div>
-      <div class="mb-3">
-        <label class="form-label fw-semibold">Send reminder every</label>
-        <div class="d-flex flex-wrap gap-2 mt-1">
-          {% for label, days in freq_options %}
-          <div class="form-check form-check-inline">
-            <input class="form-check-input" type="radio" name="reminder_days" value="{{ days }}"
-                   {{ 'checked' if (debtor and debtor.reminder_days|int == days) or (not debtor and days == 14) }}>
-            <label class="form-check-label">{{ label }}</label>
-          </div>
-          {% endfor %}
-        </div>
-      </div>
+      {{ reminder_panel(reminder, 'edit' if debtor else 'new', purchase='#debtorPurchaseDate',
+                        customer='' if debtor else '#debtorCustomerId', email='#debtorEmail',
+                        debtor_id=debtor.id if debtor else '') }}
       <div class="mb-3">
         <label class="form-label fw-semibold">Notify via</label>
         <div class="d-flex gap-3 mt-1">
@@ -84,6 +76,7 @@
     </form>
   </div>
 </div>
+<script src="{{ url_for('static', filename='js/reminder-panel.js') }}"></script>
 {% if not debtor %}
 <script>
 // Choosing an existing customer links the new debt to them and fills in their contact details.
@@ -103,6 +96,7 @@
     form.elements.name.value = c.name;
     if (c.phone) form.elements.phone.value = c.phone;
     if (c.email) form.elements.email.value = c.email;
+    document.querySelectorAll('[data-reminder-panel]').forEach(function (el) { window.ReminderPanel && ReminderPanel.refresh(el); });
   }
   input.addEventListener('input', function () {
     clearTimeout(timer);

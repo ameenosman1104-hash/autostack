@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_customer_link.html" import customer_link, customer_link_script %}
+{% from "_reminder_panel.html" import reminder_panel %}
 {% block content %}
 {% set is_cancelled = debtor.status == 'CANCELLED' %}
 {% set is_written_off = debtor.status == 'WRITTEN_OFF' %}
@@ -136,42 +137,45 @@
   </div>
 
   <div class="col-md-6">
-    <div class="card">
+    <div class="card" id="paymentReminders">
       <div class="card-header bg-light">
-        <h6 class="mb-0">Reminder Settings</h6>
+        <h6 class="mb-0">Payment reminders</h6>
       </div>
       <div class="card-body">
-        <div class="row mb-3">
-          <div class="col-6">
-            <label class="form-label text-muted" style="font-size:0.85rem;">Next Reminder</label>
-            <div class="fw-semibold">{{ next_reminder_date }}</div>
-          </div>
-          <div class="col-6">
-            <label class="form-label text-muted" style="font-size:0.85rem;">Remind Every</label>
-            <div class="fw-semibold">{{ debtor.reminder_days }} days</div>
-          </div>
-        </div>
-        <div class="row mb-3">
-          <div class="col-12">
-            <label class="form-label text-muted" style="font-size:0.85rem;">Contact Method</label>
-            <div class="fw-semibold">{{ debtor.notify_method|capitalize }}</div>
-          </div>
-        </div>
-        {% if is_cancelled %}
-          <div class="small text-muted">No reminders: this debt was cancelled.</div>
-        {% elif debtor.reminders_paused_until %}
-          <div class="alert alert-warning mb-3" role="alert">
-            <i class="bi bi-exclamation-triangle me-2"></i>
-            <strong>Reminders paused</strong> until {{ debtor.reminders_paused_until }}
+        {% set rs = reminder.current %}
+        {% if closed %}
+          <div class="small text-muted">No reminders: this debt is {{ 'cancelled' if is_cancelled else 'closed' }}.</div>
+        {% else %}
+        <dl class="row small mb-2">
+          <dt class="col-5 text-muted fw-normal">Next reminder</dt><dd class="col-7 fw-semibold mb-1" data-next-reminder>{{ rs.next_text }}</dd>
+          <dt class="col-5 text-muted fw-normal">If still unpaid</dt><dd class="col-7 mb-1">{{ rs.repeat_text }}</dd>
+          <dt class="col-5 text-muted fw-normal">How</dt><dd class="col-7 mb-1">{{ rs.method_label }}{% if rs.legacy %} <span class="text-muted">(as before)</span>{% endif %}</dd>
+          <dt class="col-5 text-muted fw-normal">Automatic email</dt><dd class="col-7 mb-1" data-auto-status>{{ automatic.text }}</dd>
+          <dt class="col-5 text-muted fw-normal">Last reminder</dt>
+          <dd class="col-7 mb-1">{% if rs.last %}{{ rs.last.day }}: {{ rs.last.text }}{% if rs.last.detail and rs.last.outcome in ('failed', 'uncertain') %}<div class="text-warning">{{ rs.last.detail }}</div>{% endif %}{% else %}None yet{% endif %}</dd>
+          <dt class="col-5 text-muted fw-normal">Contact method</dt><dd class="col-7 mb-1">{{ debtor.notify_method|capitalize }}</dd>
+        </dl>
+        {% if debtor.reminders_paused_until %}
+          <div class="alert alert-warning py-2 mb-2" role="alert">
+            <strong>Reminders paused</strong> {{ 'until you resume them' if debtor.reminders_paused_until >= '9999' else 'until ' ~ debtor.reminders_paused_until }}.
             <form method="POST" action="{{ url_for('debtors.resume_reminders_endpoint', did=debtor.id) }}" class="d-inline">
-<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              <button type="submit" class="btn btn-warning btn-sm ms-2">Resume Now</button>
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-warning btn-sm ms-2">Resume</button>
             </form>
           </div>
-        {% else %}
-          <button type="button" class="btn btn-outline-warning btn-sm w-100" onclick="showPauseModal()">
-            <i class="bi bi-pause me-1"></i>Pause Reminders
-          </button>
+        {% endif %}
+        <form method="POST" action="{{ url_for('debtors.save_reminders', did=debtor.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" id="detailPurchaseDate" value="{{ debtor.date_of_purchase }}">
+          {{ reminder_panel(reminder, 'edit', purchase='#detailPurchaseDate', debtor_id=debtor.id, compact=True) }}
+          <div class="d-flex flex-wrap gap-2">
+            <button type="submit" class="btn btn-primary btn-sm">Save reminder settings</button>
+            {% if not debtor.reminders_paused_until %}
+            <button type="button" class="btn btn-outline-warning btn-sm" onclick="showPauseModal()"><i class="bi bi-pause me-1"></i>Pause Reminders</button>
+            {% endif %}
+            <button type="button" class="btn btn-outline-danger btn-sm" id="withdrawConsentBtn" hidden>Withdraw email agreement</button>
+          </div>
+        </form>
         {% endif %}
       </div>
     </div>
@@ -260,6 +264,20 @@
     <h6 class="mb-0">Reminder History</h6>
   </div>
   <div class="card-body p-0">
+    {% if reminder_events %}
+      <ul class="list-group list-group-flush small" id="reminderActivity">
+        {% for e in reminder_events %}
+        <li class="list-group-item">
+          <span class="text-muted">{{ e.day }}</span> ·
+          {% if e.kind == 'email' %}{{ {'accepted': 'Email sent (accepted by the email service)', 'failed': 'Email failed — not sent', 'uncertain': 'Email: not sure if it was sent', 'sending': 'Email: stopped while sending (not sure)'}.get(e.outcome, e.outcome) }} — {{ 'automatic' if e.source == 'automatic' else 'by you' }}
+          {% elif e.kind == 'marked' %}Marked as reminded by you (nothing sent)
+          {% elif e.kind == 'acknowledged' %}Seen by you; customer email still due
+          {% else %}Reminder settings changed{% endif %}
+          {% if e.detail and e.kind != 'marked' %}<div class="text-muted">{{ e.detail }}</div>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
     {% if reminders %}
       <div class="table-responsive">
         <table class="table table-sm mb-0">
@@ -437,11 +455,18 @@
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body">
-          <p class="text-muted mb-3">Reminders will be paused until the date you select.</p>
-          <div class="mb-0">
-            <label class="form-label">Resume Reminders On</label>
-            <input type="date" name="pause_until" class="form-control" required>
+          <p class="text-muted mb-3">No reminders are shown or sent while paused. The reminder date is kept.</p>
+          <div class="form-check mb-2">
+            <input class="form-check-input" type="radio" name="pause_kind" id="pauseIndefinite" value="indefinite" checked
+                   onchange="document.getElementById('pauseUntil').disabled = this.checked">
+            <label class="form-check-label" for="pauseIndefinite">Until I resume them</label>
           </div>
+          <div class="form-check mb-2">
+            <input class="form-check-input" type="radio" name="pause_kind" id="pauseDate" value="date"
+                   onchange="document.getElementById('pauseUntil').disabled = !this.checked">
+            <label class="form-check-label" for="pauseDate">Until a date (reminders start again the day after)</label>
+          </div>
+          <input type="date" name="pause_until" id="pauseUntil" class="form-control" disabled min="{{ today }}">
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
@@ -454,10 +479,27 @@
   </div>
 </div>
 
+<script src="{{ url_for('static', filename='js/reminder-panel.js') }}"></script>
 <script>
 function showPaymentModal() {
   new bootstrap.Modal(document.getElementById('paymentModal')).show();
 }
+
+(function () {
+  // Withdrawing takes effect at once: no automatic email is sent after this.
+  const btn = document.getElementById('withdrawConsentBtn');
+  if (!btn) return;
+  fetch('{{ url_for("debtors.reminder_consent_status") }}?debtor_id={{ debtor.id }}', {credentials: 'same-origin'})
+    .then(r => r.json()).then(d => { btn.hidden = !(d.consent && d.consent.status === 'given'); }).catch(() => {});
+  btn.addEventListener('click', async () => {
+    if (!confirm('Withdraw the customer\'s agreement to automatic email reminders?')) return;
+    const r = await fetch('{{ url_for("debtors.reminder_consent", did=debtor.id) }}', {method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: 'withdraw'})});
+    const d = await r.json().catch(() => ({}));
+    alert(d.ok ? 'Agreement withdrawn. No automatic reminders will be sent to this customer.' : (d.msg || 'Not saved.'));
+    if (d.ok) location.reload();
+  });
+})();
 
 function showPauseModal() {
   new bootstrap.Modal(document.getElementById('pauseModal')).show();

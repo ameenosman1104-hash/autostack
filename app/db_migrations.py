@@ -4,7 +4,7 @@ import os
 import shutil
 import json
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 
@@ -454,6 +454,108 @@ def ensure_schedule_schema(conn):
         conn.execute(statement)
 
 
+UNIFIED_REMINDERS_FLAG = "_schema_unified_reminders"
+REMINDER_EVENTS_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS reminder_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        debtor_id INTEGER NOT NULL,
+        day TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('email', 'acknowledged', 'marked', 'schedule')),
+        outcome TEXT,
+        source TEXT,
+        due_date TEXT,
+        detail TEXT,
+        recorded_by TEXT,
+        created_at_utc TEXT NOT NULL DEFAULT (datetime('now'))
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_reminder_events_debtor ON reminder_events(debtor_id, id)",
+)
+
+
+def unified_reminder_schema_present(conn):
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(debtors)")}
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not ({"reminder_method", "repeat_days"} <= cols and "reminder_events" in names and "settings" in names):
+        return False
+    return conn.execute("SELECT 1 FROM settings WHERE key=? AND value='1'",
+                        (UNIFIED_REMINDERS_FLAG,)).fetchone() is not None
+
+
+def _days_or(value, fallback):
+    try:
+        days = int(str(value).strip())
+    except (TypeError, ValueError):
+        return fallback
+    return days if 1 <= days <= 365 else fallback
+
+
+def _legacy_schedule(row, default_days, exact_repeat, auto_gap=None):
+    """The date and cadence the old rules gave this debt, so freezing it changes nothing the owner sees.
+    auto_gap: the old automatic "remind again after" setting, when the shop had one. Automatic emails then waited for
+    the first interval step at least that far apart, so the frozen cadence never makes emails more frequent."""
+    mode = row["reminder_mode"] or "default"
+    if mode in ("manual", "custom"):
+        return (row["next_reminder_date"] or None), exact_repeat
+    if mode == "custom_interval":
+        days = _days_or(row["reminder_interval_days"], None)
+        if days is None:
+            return None, default_days
+    else:
+        days = default_days
+    try:
+        base = datetime.strptime(str(row["date_of_purchase"])[:10], "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None, days
+    nxt = base + timedelta(days=days)
+    last = str(row["last_reminded"] or "")[:10]
+    if last:
+        try:
+            last_day = datetime.strptime(last, "%Y-%m-%d").date()
+            if last_day >= nxt:
+                nxt = base + timedelta(days=((last_day - base).days // days + 1) * days)
+        except ValueError:
+            pass
+    if auto_gap and auto_gap > days:
+        days = -(-auto_gap // days) * days
+    return nxt.isoformat(), days
+
+
+def ensure_unified_reminder_schema(conn, existing_shop):
+    """Additive: two new debtor columns and a reminder event history table. Each open debt's current reminder date
+    and cadence are written down once (the date it already shows), so later changes to the shop defaults no longer
+    move it. Reminder method stays empty on existing debts, meaning "as before". Runs inside the migration
+    transaction; safe to repeat because it only acts on debts not yet written down and sets a flag last."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(debtors)")}
+    if "reminder_method" not in cols:
+        conn.execute("ALTER TABLE debtors ADD COLUMN reminder_method TEXT")
+    if "repeat_days" not in cols:
+        conn.execute("ALTER TABLE debtors ADD COLUMN repeat_days INTEGER")
+    for statement in REMINDER_EVENTS_STATEMENTS:
+        conn.execute(statement)
+    if conn.execute("SELECT 1 FROM settings WHERE key=? AND value='1'", (UNIFIED_REMINDERS_FLAG,)).fetchone():
+        return
+    settings = {k: v for k, v in conn.execute("SELECT key, value FROM settings")}
+    default_days = _days_or(settings.get("default_reminder_days"), 28)
+    exact_repeat = _days_or(settings.get("auto_reminders_repeat_days"), 14)
+    auto_gap = _days_or(settings.get("auto_reminders_repeat_days"), None)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("""SELECT id, reminder_mode, next_reminder_date, reminder_interval_days, date_of_purchase,
+                                  last_reminded FROM debtors
+                           WHERE COALESCE(reminder_mode, '') <> 'scheduled' AND COALESCE(status, '') <> 'CANCELLED'
+                        """).fetchall()
+    conn.row_factory = None
+    for row in rows:
+        nxt, repeat = _legacy_schedule(row, default_days, exact_repeat, auto_gap)
+        conn.execute("""UPDATE debtors SET reminder_mode='scheduled', next_reminder_date=?,
+                        repeat_days=COALESCE(repeat_days, ?) WHERE id=?""", (nxt, repeat, row["id"]))
+    if existing_shop:
+        # New debts in an existing shop keep today's behaviour until the owner chooses otherwise.
+        conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('reminder_default_method', 'both')")
+        conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('reminder_repeat_days', ?)",
+                     (str(default_days),))
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, '1')", (UNIFIED_REMINDERS_FLAG,))
+
+
 def notification_log_schema_present(conn):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(notification_log)")}
     return all(name in cols for name, _ in NOTIFICATION_LOG_COLUMNS)
@@ -485,7 +587,8 @@ def migrate_tenant_db(tenant_id, db_path):
         conn = sqlite3.connect(db_path, timeout=MIGRATION_BUSY_TIMEOUT_SECONDS)
         # Current databases take neither a write lock nor a backup.
         if (get_schema_version(conn) >= LATEST_SCHEMA_VERSION and debt_waiver_schema_present(conn)
-                and notification_log_schema_present(conn) and schedule_schema_present(conn)):
+                and notification_log_schema_present(conn) and schedule_schema_present(conn)
+                and unified_reminder_schema_present(conn)):
             return None
 
         # Table rebuilds need FK enforcement off before BEGIN; the FK check below still runs before commit.
@@ -493,7 +596,8 @@ def migrate_tenant_db(tenant_id, db_path):
         conn.execute("BEGIN IMMEDIATE")
         # Another worker may have finished the upgrade while this one waited for the lock.
         if (get_schema_version(conn) >= LATEST_SCHEMA_VERSION and debt_waiver_schema_present(conn)
-                and notification_log_schema_present(conn) and schedule_schema_present(conn)):
+                and notification_log_schema_present(conn) and schedule_schema_present(conn)
+                and unified_reminder_schema_present(conn)):
             conn.rollback()
             return None
         has_tables = conn.execute(
@@ -1319,6 +1423,12 @@ def migrate_tenant_db(tenant_id, db_path):
         except Exception as e:
             conn.rollback()
             raise RuntimeError(f"Notification schedule schema failed: {e}")
+
+        try:
+            ensure_unified_reminder_schema(conn, existing_shop=has_tables)
+        except Exception as e:
+            conn.rollback()
+            raise RuntimeError(f"Payment reminder schema failed: {e}")
 
         if conn.execute("PRAGMA foreign_key_check").fetchall():
             raise RuntimeError("Foreign key violations; migration rolled back")

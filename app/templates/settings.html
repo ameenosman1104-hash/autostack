@@ -223,29 +223,88 @@
     </div>
   </div>
 
-  <!-- ═══════════════ Debtor Reminders ═══════════════ -->
-  <h2 class="settings-section-title" id="debtorReminders"><i class="bi bi-person-lines-fill me-2"></i>Debtor Reminders</h2>
-  <p class="text-muted small mb-3">Payment reminders to one customer at a time. Each reminder uses that customer's own
-    email address or phone number from their debt, not the business alert details above.</p>
-
-  <div class="card mb-3">
-    <div class="card-header"><i class="bi bi-clock-history me-2"></i>Reminder schedule</div>
+  <!-- ═══════════════ Payment Reminders ═══════════════ -->
+  <h2 class="settings-section-title" id="paymentReminders"><i class="bi bi-person-lines-fill me-2"></i>Payment Reminders</h2>
+  <p class="text-muted small mb-3">Reminders for customers who owe you money. Each debt keeps its own schedule, chosen
+    when the debt is created (POS credit sales, quotations, job cards and debtors) and changeable on the debt. These
+    defaults are used for <strong>new</strong> debts only; changing them does not move any existing debt's reminders.</p>
+  {% set rd = reminder_defaults %}
+  <div class="card mb-3" id="reminderDefaults">
+    <div class="card-header"><i class="bi bi-clock-history me-2"></i>Business defaults</div>
     <div class="card-body">
-      <div class="mb-3">
-        <label class="form-label fw-semibold">Default Reminder Period</label>
-        <select name="default_reminder_days" class="form-select">
-          <option value="7"  {% if s.get('default_reminder_days','28')=='7'  %}selected{% endif %}>1 Week (7 days)</option>
-          <option value="14" {% if s.get('default_reminder_days','28')=='14' %}selected{% endif %}>2 Weeks (14 days)</option>
-          <option value="21" {% if s.get('default_reminder_days','28')=='21' %}selected{% endif %}>3 Weeks (21 days)</option>
-          <option value="28" {% if s.get('default_reminder_days','28')=='28' %}selected{% endif %}>4 Weeks (28 days)</option>
-          <option value="42" {% if s.get('default_reminder_days','28')=='42' %}selected{% endif %}>6 Weeks (42 days)</option>
-          <option value="56" {% if s.get('default_reminder_days','28')=='56' %}selected{% endif %}>8 Weeks (56 days)</option>
-        </select>
+      <div class="row g-3">
+        <div class="col-12 col-md-4">
+          <label class="form-label fw-semibold" for="defaultFirstDays">First reminder after purchase</label>
+          <select name="default_reminder_days" id="defaultFirstDays" class="form-select" data-custom-target="defaultFirstCustom">
+            {% for d in first_choices %}<option value="{{ d }}" {% if rd.first_days == d %}selected{% endif %}>{{ d }} days</option>{% endfor %}
+            <option value="custom" {% if rd.first_days not in first_choices %}selected{% endif %}>Custom…</option>
+          </select>
+          <input type="number" min="1" max="365" step="1" name="default_reminder_days_custom" id="defaultFirstCustom"
+                 class="form-control mt-1" placeholder="Days (1–365)" value="{{ rd.first_days if rd.first_days not in first_choices else '' }}"
+                 {% if rd.first_days in first_choices %}hidden{% endif %}>
+        </div>
+        <div class="col-12 col-md-4">
+          <label class="form-label fw-semibold" for="defaultRepeat">If still unpaid</label>
+          <select name="reminder_repeat_days" id="defaultRepeat" class="form-select" data-custom-target="defaultRepeatCustom">
+            {% for d in repeat_choices %}<option value="{{ d }}" {% if rd.repeat_days == d %}selected{% endif %}>Remind again every {{ d }} days</option>{% endfor %}
+            <option value="custom" {% if rd.repeat_days and rd.repeat_days not in repeat_choices %}selected{% endif %}>Every … days</option>
+            <option value="0" {% if rd.repeat_days == 0 %}selected{% endif %}>Remind once only</option>
+          </select>
+          <input type="number" min="1" max="365" step="1" name="reminder_repeat_days_custom" id="defaultRepeatCustom"
+                 class="form-control mt-1" placeholder="Days (1–365)" value="{{ rd.repeat_days if rd.repeat_days and rd.repeat_days not in repeat_choices else '' }}"
+                 {% if not (rd.repeat_days and rd.repeat_days not in repeat_choices) %}hidden{% endif %}>
+        </div>
+        <div class="col-12 col-md-4">
+          <span class="form-label fw-semibold d-block">Default method</span>
+          {% for key, label in reminder_methods.items() %}
+          <div class="form-check">
+            <input class="form-check-input" type="radio" name="reminder_default_method" id="defaultMethod_{{ key }}" value="{{ key }}" {% if rd.method == key %}checked{% endif %}>
+            <label class="form-check-label" for="defaultMethod_{{ key }}" title="{{ reminder_method_help[key] }}">{{ label }}</label>
+          </div>
+          {% endfor %}
+        </div>
       </div>
-      <div class="card alert alert-info mb-0 py-2 px-3">
-        <strong>How it works:</strong> Reminders are calculated from each debtor's <strong>Purchase Date</strong>.
-        <br><small class="text-muted">Example: Purchase Date Sep 09, 2026 + 4 Weeks = Next Reminder Oct 07, 2026</small>
+      <div class="small text-muted mt-2">The next reminder is counted from the day a reminder actually succeeded. A failed
+        or uncertain email does not count. "Remind me only" shows due reminders on the Dashboard and Debtors pages.</div>
+    </div>
+  </div>
+
+  <!-- Automatic customer emails -->
+  <div class="card mb-3" id="automaticReminders">
+    <div class="card-header"><i class="bi bi-envelope-check me-2"></i>Automatic customer emails</div>
+    <div class="card-body">
+      <div class="form-check form-switch mb-2">
+        <input class="form-check-input" type="checkbox" role="switch" name="auto_reminders_enabled" value="1" id="autoReminders" {% if auto.reminders.enabled %}checked{% endif %}>
+        <label class="form-check-label fw-semibold" for="autoReminders">Email customers automatically</label>
       </div>
+      <ul class="small text-muted mb-2">
+        <li>Only for debts set to "Automatically remind customer" or "Both", and only to customers who agreed (recorded on the debt or when it was created). Nobody is opted in automatically.</li>
+        <li>On or after each debt's reminder date, for the amount still owed. Paid, cancelled, written-off and paused debts are left out. One email per customer per day lists all their due debts.</li>
+        <li>Monday to Saturday, between 08:00 and 18:00 (South African time). A reminder due on a Sunday, or when sending is not possible, keeps its date and goes at the next sending time. Failed or uncertain emails are not retried automatically.</li>
+        <li>Needs working email (Gmail connected, or SMTP) and a successful test message.</li>
+      </ul>
+      {% if auto.reminder_problem %}<div class="alert alert-warning small py-2 auto-problem" id="autoReminderProblem">{{ auto.reminder_problem }}</div>{% endif %}
+      <div class="row g-2 mb-2">
+        <div class="col-6">
+          <label class="form-label small mb-0" for="autoReminderTime">Sending time</label>
+          <select class="form-select form-select-sm" name="auto_reminders_time" id="autoReminderTime">
+            {% for t in auto.reminder_times %}<option value="{{ t }}" {% if auto.reminders.time == t %}selected{% endif %}>{{ t }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-6">
+          <label class="form-label small mb-0" for="autoReminderLimit">Most emails per day</label>
+          <input type="number" class="form-control form-control-sm" name="auto_reminders_daily_limit" id="autoReminderLimit"
+                 min="{{ auto.min_limit }}" max="{{ auto.max_limit }}" step="1" inputmode="numeric" value="{{ auto.reminders.daily_limit }}" required>
+        </div>
+      </div>
+      <div class="small p-2 rounded auto-forecast" id="autoReminderForecast">
+        <strong>If switched on now:</strong> {{ auto.reminders.eligible }} customer(s) are due an automatic email today.
+        {{ auto.reminders.first_day }} would be sent on the first day{% if auto.reminders.backlog %}, and {{ auto.reminders.backlog }} would wait for the following days (oldest first){% endif %}.
+        <div class="text-muted mt-1">Not included: {{ auto.reminders.left_out.not_agreed }} not agreed,
+          {{ auto.reminders.left_out.other_channel }} prefer WhatsApp or SMS,
+          {{ auto.reminders.left_out.not_automatic }} set to remind you only or no reminders.</div>
+      </div>
+      {% if auto.reminders.last %}<div class="small text-muted mt-2 auto-last">Last run {{ auto.reminders.last.slot }}: {{ auto.reminders.last.status }}{% if auto.reminders.last.detail %} — {{ auto.reminders.last.detail }}{% endif %}</div>{% endif %}
     </div>
   </div>
 
@@ -263,48 +322,13 @@
     </div>
   </div>
 
-  <!-- Automatic debtor reminders -->
-  <div class="card mb-3" id="automaticReminders">
-    <div class="card-header"><i class="bi bi-envelope-check me-2"></i>Automatic reminders</div>
-    <div class="card-body">
-      <div class="form-check form-switch mb-2">
-        <input class="form-check-input" type="checkbox" role="switch" name="auto_reminders_enabled" value="1" id="autoReminders" {% if auto.reminders.enabled %}checked{% endif %}>
-        <label class="form-check-label fw-semibold" for="autoReminders">Send payment reminders automatically</label>
-      </div>
-      <ul class="small text-muted mb-2">
-        <li>By email only, and only to customers who agreed (mark this in each customer's reminder window).</li>
-        <li>When a customer's reminder date arrives, for the amount still owed. Paid, cancelled, written-off and paused debts are left out.</li>
-        <li>Monday to Saturday, between 08:00 and 18:00 (South African time). Never more than once a day per customer.</li>
-      </ul>
-      {% if auto.reminder_problem %}<div class="alert alert-warning small py-2 auto-problem" id="autoReminderProblem">{{ auto.reminder_problem }}</div>{% endif %}
-      <div class="row g-2 mb-2">
-        <div class="col-6 col-sm-4">
-          <label class="form-label small mb-0" for="autoReminderTime">Time</label>
-          <select class="form-select form-select-sm" name="auto_reminders_time" id="autoReminderTime">
-            {% for t in auto.reminder_times %}<option value="{{ t }}" {% if auto.reminders.time == t %}selected{% endif %}>{{ t }}</option>{% endfor %}
-          </select>
-        </div>
-        <div class="col-6 col-sm-4">
-          <label class="form-label small mb-0" for="autoReminderRepeat">If still unpaid, remind again every</label>
-          <select class="form-select form-select-sm" name="auto_reminders_repeat_days" id="autoReminderRepeat">
-            {% for d in auto.repeat_choices %}<option value="{{ d }}" {% if auto.reminders.repeat_days == d %}selected{% endif %}>{{ d }} days</option>{% endfor %}
-          </select>
-        </div>
-        <div class="col-12 col-sm-4">
-          <label class="form-label small mb-0" for="autoReminderLimit">Most reminders per day</label>
-          <input type="number" class="form-control form-control-sm" name="auto_reminders_daily_limit" id="autoReminderLimit"
-                 min="{{ auto.min_limit }}" max="{{ auto.max_limit }}" step="1" inputmode="numeric" value="{{ auto.reminders.daily_limit }}" required>
-        </div>
-      </div>
-      <div class="small p-2 rounded auto-forecast" id="autoReminderForecast">
-        <strong>If switched on now:</strong> {{ auto.reminders.eligible }} customer(s) are due a reminder today.
-        {{ auto.reminders.first_day }} would be sent on the first day{% if auto.reminders.backlog %}, and {{ auto.reminders.backlog }} would wait for the following days (oldest first){% endif %}.
-        <div class="text-muted mt-1">Not included: {{ auto.reminders.left_out.not_agreed }} not agreed,
-          {{ auto.reminders.left_out.other_channel }} prefer WhatsApp or SMS (use Open in WhatsApp).</div>
-      </div>
-      {% if auto.reminders.last %}<div class="small text-muted mt-2 auto-last">Last run {{ auto.reminders.last.slot }}: {{ auto.reminders.last.status }}{% if auto.reminders.last.detail %} — {{ auto.reminders.last.detail }}{% endif %}</div>{% endif %}
-    </div>
-  </div>
+<script>
+document.querySelectorAll('[data-custom-target]').forEach(function (sel) {
+  var box = document.getElementById(sel.dataset.customTarget);
+  function sync() { box.hidden = sel.value !== 'custom'; box.required = !box.hidden; }
+  sel.addEventListener('change', sync); sync();
+});
+</script>
 
   <button type="submit" class="btn btn-primary px-5">Save Settings</button>
 </form>

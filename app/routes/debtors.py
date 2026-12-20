@@ -13,13 +13,14 @@ from ..tenant_db import (get_all_debtors, get_debtor, get_debtor_by_name,
                           add_reminder_sent, get_reminder_history, pause_reminders, resume_reminders,
                           count_overdue_debtors, count_partially_paid_debtors,
                           log_debtor_import, get_debtor_import_history,
-                          calculate_next_reminder, set_custom_interval_reminder, set_default_reminder_mode,
+                          calculate_next_reminder,
                           get_sync_status, get_sync_audit_log)
 from ..services.excel_sync import detect_and_apply_changes
 from ..tenant_db import outstanding_balance
 from datetime import date
 
 debtors_bp = Blueprint("debtors", __name__)
+INDEFINITE_PAUSE = "9999-12-31"          # "until I resume them"; the reminder date itself is kept
 
 FREQ_OPTIONS = [
     ("Every 3 days", 3), ("Every week", 7), ("Every 2 weeks", 14),
@@ -75,20 +76,15 @@ def index(filter="active"):
         sync_connection_name = data_sources[0]["name"]
         sync_status = {"last_synced_at": data_sources[0].get("last_sync_at")}
 
-    # Add reminder mode indicators to debtors
+    # Each debt's own reminder method and repeat, in plain words
+    from ..services import reminder_schedule, debtor_reminders
+    icons = {"internal": "🔔", "auto": "✉️", "both": "🔔✉️", "none": "—"}
     for d in rows:
-        mode = d.get("reminder_mode", "default")
-        if mode == "custom_interval":
-            interval = d.get("reminder_interval_days", default_reminder_days)
-            interval_label = DAYS_TO_LABEL.get(int(interval), f"{interval} days")
-            d["reminder_indicator"] = "⏰ Custom"
-            d["reminder_tooltip"] = f"Custom interval: {interval_label} from purchase"
-        elif mode in ("manual", "custom"):
-            d["reminder_indicator"] = "⏰ Custom"
-            d["reminder_tooltip"] = "Custom reminder date"
-        else:
-            d["reminder_indicator"] = "⏱ Default"
-            d["reminder_tooltip"] = f"Default: {default_reminder_days} days from purchase"
+        method = reminder_schedule.method_of(d)
+        d["reminder_indicator"] = icons[method]
+        d["reminder_tooltip"] = (f"{reminder_schedule.METHODS[method]} · "
+                                 f"{reminder_schedule.repeat_text(reminder_schedule.repeat_of(tid, d))}")
+    reminders_due = debtor_reminders.due_for_owner(tid) if filter == "active" else []
 
     unlinked_count = sum(1 for d in all_rows if not d.get("customer_id"))
     cancelled_count = sum(1 for d in all_rows if d.get("status") == CANCELLED)
@@ -96,7 +92,7 @@ def index(filter="active"):
                            cancelled_rows=cancelled_rows, cancelled_count=cancelled_count,
                            waived_count=sum(1 for d in all_rows if d.get("status") == WRITTEN_OFF),
                            shop_today=shop_business_today(tid),
-                           total_owed=total_owed, due_count=due_count,
+                           total_owed=total_owed, due_count=due_count, reminders_due=reminders_due,
                            overdue_count=overdue_count,
                            partially_paid_count=partially_paid_count,
                            active_count=sum(1 for d in all_rows if not d["is_paid"]),
@@ -120,8 +116,11 @@ def add():
                 linked = get_customer(tid, int(customer_id))
                 if not linked:
                     raise ValueError("The selected customer was not found.")
+            from ..services import reminder_schedule
+            choice = reminder_schedule.choice_from(request.form)
             did = add_debtor(
                 current_user.tenant_id,
+                reminder_choice = choice,
                 customer_id    = linked["id"] if linked else None,
                 name           = request.form["name"].strip(),
                 phone          = request.form.get("phone", "").strip(),
@@ -129,11 +128,13 @@ def add():
                 amount_owed    = float(request.form.get("amount_owed", 0) or 0),
                 date_of_purchase = request.form.get("date_of_purchase", date.today().isoformat()),
                 notify_method  = request.form.get("notify_method", "email"),
-                reminder_days  = int(request.form.get("reminder_days", 14)),
                 notes          = request.form.get("notes", "").strip(),
                 products_owed  = request.form.get("products_owed", "").strip(),
             )
             flash("Debtor added.", "success")
+            problem = _record_panel_consent(tid, did, choice)
+            if problem:
+                flash(problem, "warning")
             if not linked and request.form.get("create_customer") == "1":
                 from ..services.customer_links import create_customer_for_debtor
                 from ..services.customer_rules import CustomerError
@@ -147,7 +148,13 @@ def add():
         except Exception as e:
             flash(str(e), "danger")
     return render_template("debtor_form.html", debtor=None,
-                           freq_options=FREQ_OPTIONS, today=date.today().isoformat())
+                           freq_options=FREQ_OPTIONS, today=date.today().isoformat(),
+                           reminder=_panel(current_user.tenant_id, None))
+
+
+def _panel(tid, debtor):
+    from ..services import reminder_schedule
+    return reminder_schedule.panel(tid, debtor)
 
 
 @debtors_bp.route("/<int:did>/edit", methods=["GET", "POST"])
@@ -162,15 +169,23 @@ def edit(did):
         flash("This debt was cancelled. Cancelled debts are kept as history and cannot be changed.", "warning")
         return redirect(url_for("debtors.detail", did=did))
     if request.method == "POST":
+        from ..services import reminder_schedule
+        choice = reminder_schedule.choice_from(request.form)
         try:
-            update_debtor(tid, did,
+            schedule = reminder_schedule.change(tid, debtor, choice) if choice else {}
+        except reminder_schedule.ScheduleError as exc:
+            flash(f"Not saved: {exc}", "danger")
+            return render_template("debtor_form.html", debtor=dict(debtor, **request.form.to_dict()),
+                                   freq_options=FREQ_OPTIONS, today=date.today().isoformat(),
+                                   reminder=_panel(tid, debtor))
+        try:
+            update_debtor(tid, did, **schedule,
                 name           = request.form["name"].strip(),
                 phone          = request.form.get("phone", "").strip(),
                 email          = request.form.get("email", "").strip(),
                 amount_owed    = float(request.form.get("amount_owed", 0) or 0),
                 date_of_purchase = request.form.get("date_of_purchase"),
                 notify_method  = request.form.get("notify_method", "email"),
-                reminder_days  = int(request.form.get("reminder_days", 14)),
                 notes          = request.form.get("notes", "").strip(),
                 products_owed  = request.form.get("products_owed", "").strip(),
             )
@@ -178,9 +193,13 @@ def edit(did):
             flash(f"Not saved: {exc}", "warning")
             return redirect(url_for("debtors.detail", did=did))
         flash("Debtor updated.", "success")
+        problem = _record_panel_consent(tid, did, choice)
+        if problem:
+            flash(problem, "warning")
         return redirect(url_for("debtors.index"))
     return render_template("debtor_form.html", debtor=debtor,
-                           freq_options=FREQ_OPTIONS, today=date.today().isoformat())
+                           freq_options=FREQ_OPTIONS, today=date.today().isoformat(),
+                           reminder=_panel(tid, debtor))
 
 
 @debtors_bp.route("/<int:did>/mark-paid", methods=["POST"])
@@ -345,6 +364,8 @@ def detail(did):
     reminders = get_reminder_history(tid, did, limit=20)
     nxt, status = next_reminder(debtor, tid)
     import uuid
+    from ..services import debtor_reminders, reminder_schedule
+    closed = debtor.get("status") == CANCELLED or bool(debtor.get("is_paid"))
 
     return render_template("debtors_detail.html",
                           link_state=link_state, cancellation=cancellation, cancel_blocker=cancel_blocker,
@@ -356,7 +377,11 @@ def detail(did):
                           next_reminder_date=nxt,
                           reminder_status=status,
                           today=date.today().isoformat(),
-                          freq_options=FREQ_OPTIONS)
+                          freq_options=FREQ_OPTIONS,
+                          reminder=_panel(tid, debtor),
+                          reminder_events=reminder_schedule.events(tid, did),
+                          automatic=None if closed else debtor_reminders.automatic_status(tid, debtor),
+                          closed=closed)
 
 
 def _back(default):
@@ -422,14 +447,18 @@ def pause_reminders_endpoint(did):
     """Pause reminders for a debtor until a specified date."""
     try:
         pause_until = request.form.get("pause_until", "").strip()
-        if not pause_until:
+        if request.form.get("pause_kind", "") == "indefinite" or pause_until == "indefinite":
+            pause_reminders(current_user.tenant_id, did, INDEFINITE_PAUSE)
+            flash("Reminders paused until you resume them.", "success")
+        elif not pause_until:
             flash("Please specify a date to resume reminders.", "danger")
         else:
+            date.fromisoformat(pause_until)
             pause_reminders(current_user.tenant_id, did, pause_until)
             flash(f"Reminders paused until {pause_until}.", "success")
     except Exception as e:
         flash(f"Error pausing reminders: {e}", "danger")
-    return redirect(url_for("debtors.detail", did=did))
+    return redirect(_back(url_for("debtors.detail", did=did)))
 
 
 @debtors_bp.route("/<int:did>/resume-reminders", methods=["POST"])
@@ -1203,55 +1232,110 @@ def whatsapp_opened(did):
         return jsonify(ok=False, msg=str(exc)), 400
 
 
-@debtors_bp.route("/<int:did>/set-next-reminder", methods=["POST"])
-@login_required
-def set_next_reminder(did):
+def _actor_name():
+    return getattr(current_user, "username", "") or ""
+
+
+def _record_panel_consent(tid, did, choice):
+    """The owner ticked that the customer agreed. Never pre-ticked; recorded only after the debt was saved."""
+    if not choice or not choice.get("consent"):
+        return None
+    from ..services import consent
+    from ..services.debt_notifier import _extract_email
+    debtor = get_debtor(tid, did)
     try:
-        tid = current_user.tenant_id
-        debtor = get_debtor(tid, did)
-        if not debtor:
-            return jsonify(ok=False, msg="Debtor not found")
+        consent.record(tid, debtor, "email", "given", _extract_email(debtor.get("email") or ""), _actor_name())
+        return None
+    except consent.ConsentError as exc:
+        return f"Consent was not recorded: {exc}"
 
-        mode = request.form.get("mode", "").strip()
 
-        if mode == "default":
-            # Reset to use global default (recalculates from purchase date)
-            next_date = set_default_reminder_mode(tid, did)
-            if next_date:
-                default_days = get_setting(tid, "default_reminder_days", "28")
-                return jsonify(ok=True, msg=f"Reminder set to use default ({default_days} days from purchase date)", next_date=next_date)
-            else:
-                return jsonify(ok=False, msg="Failed to set reminder")
+@debtors_bp.route("/<int:did>/reminders", methods=["POST"])
+@login_required
+def save_reminders(did):
+    """Change this debt's own reminder schedule: next date, repeat, method. The purchase date is never changed."""
+    from ..services import reminder_schedule
+    tid = current_user.tenant_id
+    debtor = get_debtor(tid, did)
+    wants_json = request.is_json
+    data = request.get_json(silent=True) if wants_json else request.form
+    def reply(ok, msg, code=200):
+        if wants_json:
+            return jsonify(ok=ok, msg=msg), code
+        flash(msg, "success" if ok else "danger")
+        return redirect(url_for("debtors.detail", did=did), code=303)
+    if not debtor:
+        return reply(False, "Debtor not found.", 404)
+    if debtor.get("status") == CANCELLED or debtor.get("is_paid"):
+        return reply(False, "This debt is closed, so it has no reminders.", 400)
+    choice = reminder_schedule.choice_from(data) or {}
+    if data.get("rem_next") == "none":
+        choice["next"] = "none"
+    try:
+        changes = reminder_schedule.change(tid, debtor, choice)
+    except reminder_schedule.ScheduleError as exc:
+        return reply(False, f"Not saved: {exc}", 400)
+    update_debtor(tid, did, **changes)
+    reminder_schedule.record(tid, did, "schedule", source="manual", by=_actor_name(),
+                             due=changes.get("next_reminder_date"),
+                             detail=f"Next {changes.get('next_reminder_date') or 'none'}; "
+                                    f"{reminder_schedule.repeat_text(changes.get('repeat_days', reminder_schedule.repeat_of(tid, debtor)))}; "
+                                    f"{reminder_schedule.METHODS[changes.get('reminder_method') or reminder_schedule.method_of(debtor)]}")
+    problem = _record_panel_consent(tid, did, choice)
+    return reply(problem is None, problem or "Reminder settings saved.")
 
-        elif mode == "custom_interval":
-            # Set custom interval reminder (calculates from purchase date + interval)
-            interval = request.form.get("interval", "").strip()
 
-            if not interval:
-                return jsonify(ok=False, msg="Please select an interval")
+@debtors_bp.route("/<int:did>/mark-reminded", methods=["POST"])
+@login_required
+def mark_reminded(did):
+    """The owner reminded the customer themself (or dealt with it). Nothing is sent by AutoStack."""
+    from ..services import debtor_reminders
+    try:
+        result = debtor_reminders.mark_reminded(current_user.tenant_id, did, _actor_name())
+    except debtor_reminders.NotFound:
+        result = {"ok": False, "msg": "Debtor not found."}
+    except debtor_reminders.ReminderError as exc:
+        result = {"ok": False, "msg": str(exc)}
+    if request.is_json:
+        return jsonify(result), (200 if result["ok"] else 400)
+    flash(result["msg"], "success" if result["ok"] else "warning")
+    return redirect(_back(url_for("debtors.index")), code=303)
 
-            try:
-                interval_days = int(interval)
-            except:
-                return jsonify(ok=False, msg="Invalid interval")
 
-            # Set custom interval
-            next_date = set_custom_interval_reminder(tid, did, interval_days)
-            if next_date:
-                interval_label = DAYS_TO_LABEL.get(interval_days, f"{interval_days} days")
-                return jsonify(ok=True, msg=f"Reminder set to custom interval: {interval_label}", next_date=next_date)
-            else:
-                return jsonify(ok=False, msg="Failed to set reminder")
-
-        else:
-            return jsonify(ok=False, msg="Invalid mode")
-
-    except Exception as e:
-        import traceback
-        error_msg = f"Error setting reminder: {str(e)}"
-        print(f"ERROR in set_next_reminder: {error_msg}")
-        traceback.print_exc()
-        return jsonify(ok=False, msg=error_msg), 500
+@debtors_bp.route("/reminder-consent")
+@login_required
+def reminder_consent_status():
+    """For the reminder panel: the customer's email address and whether they agreed to automatic reminders."""
+    from ..services import consent
+    from ..services.auto_notifications import reminder_requirement, reminder_schedule as auto_cfg
+    from ..services.debt_notifier import _extract_email
+    tid = current_user.tenant_id
+    cid = request.args.get("customer_id", "")
+    did = request.args.get("debtor_id", "")
+    subject, email = None, ""
+    if did.isdigit():
+        subject = get_debtor(tid, int(did))
+        email = (subject or {}).get("email") or ""
+    elif cid.isdigit():
+        from ..tenant_db import get_customer
+        customer = get_customer(tid, int(cid))
+        if customer:
+            subject = {"id": 0, "customer_id": customer["id"]}
+            email = customer.get("email") or ""
+    elif request.args.get("email") is not None:
+        subject = {"id": 0, "customer_id": None}
+        email = request.args.get("email", "")
+    address = _extract_email(email)
+    valid = "@" in address
+    state = consent.describe(tid, subject, address) if (subject and valid and (subject.get("customer_id")
+                                                                                or subject.get("id"))) \
+        else {"status": "none", "text": "Not agreed yet."}
+    cfg = auto_cfg(tid)
+    delivery_problem = None if cfg["enabled"] else "Automatic customer emails are switched off in Settings."
+    delivery_problem = delivery_problem or reminder_requirement(tid)
+    return jsonify(email=address if valid else "", valid_email=valid, consent=state,
+                   delivery_ready=delivery_problem is None, delivery_problem=delivery_problem,
+                   send_time=cfg["time"])
 
 
 # ── Excel/API Synchronization Routes ──────────────────────────────────────────

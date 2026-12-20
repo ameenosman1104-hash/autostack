@@ -163,10 +163,10 @@
 
       {% if overdue_count > 0 %}
       <div class="col-6 col-md-3">
-        <a href="{{ url_for('debtors.index', filter='active') }}" class="text-decoration-none">
+        <a href="{{ url_for('debtors.index', filter='active') }}#remindersDue" class="text-decoration-none">
           <div class="text-center">
             <div class="display-5 text-danger fw-bold">{{ overdue_count }}</div>
-            <div class="small text-muted">Overdue Reminders</div>
+            <div class="small text-muted">Reminders Due</div>
             <div class="small text-muted">↓ Follow up</div>
           </div>
         </a>
@@ -186,6 +186,25 @@
       {% endif %}
     </div>
   </div>
+</div>
+{% endif %}
+
+{% if reminders_due %}
+<div class="card mb-4" id="dashboardRemindersDue">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <h6 class="mb-0"><i class="bi bi-bell me-2"></i>Payment reminders due</h6>
+    <a class="small" href="{{ url_for('debtors.index', filter='active') }}#remindersDue">Open on Debtors page</a>
+  </div>
+  <ul class="list-group list-group-flush small">
+    {% for r in reminders_due[:5] %}
+    <li class="list-group-item d-flex flex-wrap gap-2 align-items-center">
+      <a class="fw-semibold me-auto" href="{{ url_for('debtors.detail', did=r.id) }}">{{ r.name }}</a>
+      <span>{{ r.balance }}</span><span class="text-muted">due {{ r.due_text }}</span>
+      {% if r.method in ('auto', 'both') and not r.automatic.ready %}<span class="text-warning" title="{{ r.automatic.text }}">Email not possible</span>{% endif %}
+    </li>
+    {% endfor %}
+    {% if reminders_due|length > 5 %}<li class="list-group-item text-muted">and {{ reminders_due|length - 5 }} more</li>{% endif %}
+  </ul>
 </div>
 {% endif %}
 

@@ -1,0 +1,80 @@
+{#- One payment reminder panel for every place a credit debt is created or edited.
+    reminder_panel(panel, mode, ...)
+      panel:       from routes.debtors._panel (shop defaults, methods, and the debt's current schedule when editing)
+      mode:        'new' (first reminder from the purchase date) or 'edit' (next reminder of an existing debt)
+      purchase:    CSS selector of the purchase date input (default: today)
+      customer:    CSS selector of the input holding the chosen customer id
+      email:       CSS selector of an email input
+      debtor_id:   when editing a saved debt
+    Field names start with rem_. Forms post them as they are; JSON screens read ReminderPanel.value(). -#}
+{% macro reminder_panel(panel, mode='new', purchase='', customer='', email='', debtor_id='', compact=False) %}
+{%- set d = panel.defaults -%}
+{%- set cur = panel.current -%}
+<fieldset class="reminder-panel{{ ' rp-compact' if compact }}" data-reminder-panel data-mode="{{ mode }}"
+          data-first-days="{{ d.first_days }}" data-repeat-days="{{ d.repeat_days }}"
+          data-purchase="{{ purchase }}" data-customer="{{ customer }}" data-email="{{ email }}"
+          data-debtor-id="{{ debtor_id }}" data-current-repeat="{{ cur.repeat if cur else '' }}">
+  <legend class="rp-title">Payment reminders</legend>
+  <div class="rp-grid">
+    {% if mode == 'new' %}
+    <label class="rp-field">
+      <span>First reminder</span>
+      <select name="rem_first" class="form-select form-select-sm" data-rp="first">
+        <option value="default" selected>Business default ({{ d.first_days }} days after purchase)</option>
+        <option value="date">A specific date…</option>
+      </select>
+      <input type="date" name="rem_first_date" class="form-control form-control-sm mt-1" data-rp="first_date" hidden>
+    </label>
+    {% else %}
+    <label class="rp-field">
+      <span>Next reminder</span>
+      <input type="date" name="rem_next_date" class="form-control form-control-sm" data-rp="next_date"
+             value="{{ cur.next if cur and cur.next else '' }}">
+      <span class="rp-hint">{% if cur and not cur.next %}No further reminders. Pick a date to start again.{% else %}Change to reschedule. The purchase date stays the same.{% endif %}</span>
+    </label>
+    {% endif %}
+    <label class="rp-field">
+      <span>If still unpaid</span>
+      <select name="rem_repeat" class="form-select form-select-sm" data-rp="repeat">
+        {% if mode == 'edit' and cur %}<option value="" selected>Keep: {{ cur.repeat_text }}</option>{% endif %}
+        <option value="default" {{ 'selected' if mode == 'new' }}>Business default ({{ 'once only' if d.repeat_days == 0 else 'every ' ~ d.repeat_days ~ ' days' }})</option>
+        <option value="custom">Every … days</option>
+        <option value="once">Remind once only</option>
+      </select>
+      <input type="number" min="1" max="365" step="1" name="rem_repeat_days" class="form-control form-control-sm mt-1"
+             data-rp="repeat_days" placeholder="Days (1–365)" hidden>
+    </label>
+    <label class="rp-field">
+      <span>How</span>
+      <select name="rem_method" class="form-select form-select-sm" data-rp="method">
+        {% for key, label in panel.methods.items() %}
+        <option value="{{ key }}" {{ 'selected' if (cur and cur.method == key) or (not cur and d.method == key) }}>{{ label }}{{ ' (default)' if d.method == key }}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </div>
+  <div class="rp-consent" data-rp="consent_box" hidden>
+    <div class="rp-consent-text" data-rp="consent_text"></div>
+    <label class="form-check mb-0" data-rp="consent_label" hidden>
+      <input type="checkbox" class="form-check-input" name="rem_consent" value="1" data-rp="consent">
+      <span class="form-check-label">The customer agreed to get payment reminders by email at <strong data-rp="consent_email"></strong></span>
+    </label>
+  </div>
+  <div class="rp-preview" data-rp="preview" aria-live="polite"></div>
+</fieldset>
+<style>
+.reminder-panel [hidden],.reminder-panel[hidden]{display:none!important}
+.reminder-panel{border:1px solid var(--border-color,#334155);border-radius:8px;padding:.6rem .75rem;margin:0 0 .75rem;min-width:0}
+.reminder-panel .rp-title{float:none;width:auto;font-size:.85rem;font-weight:600;margin:0 0 .35rem;padding:0}
+.reminder-panel .rp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.5rem}
+.reminder-panel .rp-field{display:flex;flex-direction:column;font-size:.8rem;margin:0;min-width:0}
+.reminder-panel .rp-field>span:first-child{font-weight:600;margin-bottom:.15rem}
+.reminder-panel .rp-hint{font-size:.72rem;opacity:.75;margin-top:.15rem}
+.reminder-panel .rp-consent{margin-top:.5rem;font-size:.8rem;padding:.45rem .55rem;border-radius:6px;background:rgba(251,191,36,.1)}
+.reminder-panel .rp-consent-text{margin-bottom:.25rem}
+.reminder-panel .rp-preview{margin-top:.45rem;font-size:.78rem;opacity:.9}
+.reminder-panel .rp-preview .rp-error{color:#f87171;font-weight:600}
+.reminder-panel.rp-compact{padding:.45rem .55rem}
+.reminder-panel.rp-compact .rp-grid{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+</style>
+{% endmacro %}

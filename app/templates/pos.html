@@ -618,6 +618,17 @@
                     <button data-method="eft">EFT</button>
                     <button data-method="credit">Credit</button>
                 </div>
+                <div id="posReminder" class="pos-reminder" hidden>
+                    {% from "_reminder_panel.html" import reminder_panel %}
+                    {{ reminder_panel(reminder, 'new', customer='#selectedCustomerId', compact=True) }}
+                </div>
+                <style>
+                    .pos-reminder[hidden] { display: none; }
+                    .pos-reminder .reminder-panel { border-color: #333; margin-top: 8px; }
+                    .pos-reminder select, .pos-reminder input[type=date], .pos-reminder input[type=number] {
+                        width: 100%; background: #111; color: #eee; border: 1px solid #333; border-radius: 6px; padding: 6px; font-size: 13px; }
+                    .pos-reminder .form-check { display: flex; gap: 6px; align-items: flex-start; }
+                </style>
 
                 <button class="checkout-btn" id="completeBtn" disabled>Complete Sale</button>
                 <div id="statusMsg"></div>
@@ -881,6 +892,9 @@
                 document.querySelectorAll(".payment-method button").forEach(b => b.classList.remove("active"));
                 e.target.classList.add("active");
                 selectedPaymentMethod = e.target.dataset.method;
+                const panelBox = document.getElementById('posReminder');
+                panelBox.hidden = selectedPaymentMethod !== 'credit';
+                if (!panelBox.hidden && window.ReminderPanel) ReminderPanel.refresh(panelBox.querySelector('[data-reminder-panel]'));
             });
         });
 
@@ -967,6 +981,8 @@
             customerSearchResults.style.display = 'none';
             document.getElementById('customerSelected').style.display = '';
             document.getElementById('customerDisplay').querySelector('.form-control').value = '';
+            const panel = document.querySelector('#posReminder [data-reminder-panel]');
+            if (panel && window.ReminderPanel) ReminderPanel.refresh(panel);
         }
 
         changeCustomerBtn.addEventListener('click', () => {
@@ -1013,13 +1029,21 @@
 
                 const discount = parseFloat(document.getElementById("discount").value) || 0;
                 const customerId = document.getElementById('selectedCustomerId').value;
+                const reminderPanel = document.querySelector('#posReminder [data-reminder-panel]');
+                let reminder = null;
+                if (selectedPaymentMethod === 'credit' && reminderPanel && window.ReminderPanel) {
+                    const problem = ReminderPanel.validate(reminderPanel);
+                    if (problem) { showStatus(problem, 'error'); return; }
+                    reminder = ReminderPanel.value(reminderPanel);
+                }
 
                 const payload = {
                     idempotency_key: idempotencyKey,
                     items,
                     customer_id: customerId ? parseInt(customerId) : null,
                     payment_method: selectedPaymentMethod,
-                    discount
+                    discount,
+                    reminder
                 };
 
                 const res = await fetch("/pos/complete", {
@@ -1047,6 +1071,7 @@
                     document.getElementById("selectedCustomerId").value = "";
                     document.getElementById("customerSelected").style.display = "none";
                     customerSearchInput.value = '';
+                    if (reminderPanel && window.ReminderPanel) ReminderPanel.reset(reminderPanel);
                 } else {
                     showStatus(data.error || "Sale failed", "error");
                 }
@@ -1200,5 +1225,6 @@
             }
         });
     </script>
+<script src="{{ url_for('static', filename='js/reminder-panel.js') }}"></script>
 </body>
 </html>

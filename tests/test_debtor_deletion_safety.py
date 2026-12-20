@@ -227,17 +227,25 @@ def test_cancelled_debts_leave_balances_and_reminders(shop, client):
 
 
 def test_the_scheduler_sends_nothing_for_a_cancelled_debt(shop, client, monkeypatch):
-    from app import reminder_scheduler
+    from datetime import date
+    from app.services import auto_notifications, consent, debtor_reminders, delivery
+    from app.tenant_db import get_debtor, update_debtor
     sent = []
-
-    def fake_send(tid, debtor, *args, **kwargs):
-        sent.append(debtor["id"])
-        return True, "ok"
-    monkeypatch.setattr(reminder_scheduler, "send_reminder", fake_send)
-    save_setting(shop["tid"], "reminders_enabled", "1")
+    monkeypatch.setattr(delivery, "send_email", lambda tid, to, *a, **k: sent.append(to) or delivery.outcome(
+        delivery.ACCEPTED, "ok", "email"))
+    debtor = get_debtor(shop["tid"], shop["plain"])
+    update_debtor(shop["tid"], shop["plain"], email="plain@customer.test", reminder_method="auto",
+                  next_reminder_date="2026-01-01")
+    consent.record(shop["tid"], get_debtor(shop["tid"], shop["plain"]), "email", "given", "plain@customer.test", "o")
     cancel(client, shop["plain"])
-    reminder_scheduler.check_and_send_reminders(shop["tid"])
-    assert shop["plain"] not in sent
+    eligible, _ = auto_notifications.eligible_reminders(shop["tid"], date(2026, 12, 21))
+    assert shop["plain"] not in [d["id"] for d in eligible]
+    assert shop["plain"] not in [d["id"] for d in debtor_reminders.due_for_owner(shop["tid"], "2026-12-21")]
+    try:
+        debtor_reminders.send_automatic(shop["tid"], shop["plain"])
+    except debtor_reminders.ReminderError as exc:
+        assert "cancelled" in str(exc)
+    assert not sent
     response = client.post(f"/debtors/{shop['plain']}/send")
     assert response.json == {"ok": False, "msg": "This debt was cancelled, so no reminder is sent."}
 

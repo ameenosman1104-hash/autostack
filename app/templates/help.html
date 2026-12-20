@@ -230,7 +230,7 @@
     <div class="card mb-4 help-section" id="s-debtors">
       <div class="card-body">
         <h2 class="sec-title"><span class="section-icon">👥</span> 7. Debtors</h2>
-        <p class="text-muted small">The Debtors section helps you track customers who owe you money and send them payment reminders automatically.</p>
+        <p class="text-muted small">The Debtors section helps you track customers who owe you money and remind them to pay, by hand or automatically by email.</p>
 
         <h3 class="sub-title">Adding a debtor</h3>
         <div class="step"><div class="step-num">1</div><div>Click <strong>"Debtors"</strong> in the sidebar, then click <strong>"+ Add Debtor"</strong>.</div></div>
@@ -242,16 +242,26 @@
             <li><strong>Amount Owed</strong> — how much they owe in Rands.</li>
             <li><strong>Date of Purchase</strong> — when the sale happened.</li>
             <li><strong>Products Owed</strong> — what they bought (e.g. "2x Mag Wheels").</li>
-            <li><strong>Reminder Method</strong> — how to contact them: Email, WhatsApp, or Both.</li>
-            <li><strong>Reminder Days</strong> — how many days after purchase to send the first reminder.</li>
+            <li><strong>Payment reminders</strong> — when the first reminder is due (the business default, or a date you pick), how often to remind again while unpaid (or once only), and how: Remind me only, Automatically remind customer, Both, or No reminders.</li>
+            <li><strong>Notify via</strong> — the customer's preferred contact: Email, SMS or WhatsApp.</li>
           </ul>
         </div></div>
         <div class="step"><div class="step-num">3</div><div>Click <strong>"Save"</strong>.</div></div>
 
-        <h3 class="sub-title">Sending a reminder manually</h3>
-        <div class="step"><div class="step-num">1</div><div>On the Debtors page, find the customer in the table.</div></div>
-        <div class="step"><div class="step-num">2</div><div>Click the <strong>"Send Reminder"</strong> button in their row.</div></div>
-        <div class="step"><div class="step-num">3</div><div>A reminder will be sent immediately via the method set on their record (email or WhatsApp).</div></div>
+        <h3 class="sub-title">Payment reminders</h3>
+        <p class="small">Every credit debt has its own reminder schedule. It is set when the debt is created — a POS credit sale, a quotation or job card invoiced on credit, or a debtor added by hand — using the business defaults from <strong>Settings → Payment Reminders</strong> unless you change it. Changing the defaults later does not move existing debts.</p>
+        <ul class="small">
+          <li><strong>Remind me only</strong> — due reminders appear on the Dashboard and the Debtors page. Nothing is sent to the customer automatically.</li>
+          <li><strong>Automatically remind customer</strong> — AutoStack emails the customer, but only if they agreed (tick the agreement box when you save the debt, or use the reminder window) and automatic emails are switched on in Settings.</li>
+          <li><strong>Both</strong> — you see the reminder and the customer is emailed on the same schedule.</li>
+          <li><strong>No reminders</strong> — nothing is scheduled. You can still send one yourself.</li>
+        </ul>
+        <p class="small">After a reminder succeeds, the next one is counted from that day (for example every 14 days). A failed or uncertain email does not count and is not retried automatically. Automatic emails go Monday to Saturday between 08:00 and 18:00; a reminder due on a Sunday keeps its date and is emailed on the next sending day. If a customer owes on several debts, they get one email a day listing each debt and the total.</p>
+
+        <h3 class="sub-title">When a reminder is due</h3>
+        <div class="step"><div class="step-num">1</div><div>Open the Debtors page. Due reminders are listed at the top under <strong>Reminders due</strong>.</div></div>
+        <div class="step"><div class="step-num">2</div><div><strong>Send Reminder</strong> shows a preview (including every debt and balance it covers) before anything is sent. <strong>Mark as Reminded</strong> records that you reminded the customer yourself and moves the schedule on without sending anything. <strong>Reschedule</strong> opens the debt to change the next date, repeat or method. <strong>Pause Reminders</strong> stops them until you resume.</div></div>
+        <div class="step"><div class="step-num">3</div><div>For a debt set to <strong>Both</strong>, Mark as Reminded only notes that you saw it; the customer email still goes at the next sending time.</div></div>
 
         <h3 class="sub-title">Marking a debtor as paid</h3>
         <div class="step"><div class="step-num">1</div><div>Click the <strong>pencil icon</strong> to edit the debtor.</div></div>
@@ -297,6 +307,7 @@
             <tr><td><strong>CallMeBot API Key</strong></td><td>The key from CallMeBot needed to send WhatsApp messages. See callmebot.com for setup instructions.</td></tr>
             <tr><td><strong>Notification Message</strong></td><td>The text of the low-stock alert message. Can include placeholders for product details.</td></tr>
             <tr><td><strong>Debt Reminder Template</strong></td><td>The message sent to debtors as a payment reminder.</td></tr>
+            <tr><td><strong>Payment Reminders</strong></td><td>Defaults for new debts (first reminder, repeat, method) and automatic customer emails (on/off, sending time, most emails per day).</td></tr>
           </tbody>
         </table>
         <div class="step"><div class="step-num">1</div><div>Update the fields you want to change.</div></div>

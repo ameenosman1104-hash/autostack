@@ -177,7 +177,7 @@ def detect_and_apply_changes(tid, source_type, config, mapping, unique_key_field
     """
     from ..tenant_db import (get_all_debtors, get_debtor, add_debtor,
                              update_debtor_from_sync, mark_debtor_removed_from_source,
-                             calculate_next_reminder, set_default_reminder_mode)
+                             calculate_next_reminder)
 
     stats = {"added": 0, "updated": 0, "removed": 0, "errors": []}
 

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_customer_link.html" import customer_link, customer_link_script %}
+{% from "_reminder_panel.html" import reminder_panel %}
 {% block content %}
 {% set h = q.header %}
 {% set sym = shop.currency %}
@@ -20,6 +21,12 @@
         </select>
         <button type="button" class="btn btn-primary" id="convertBtn">Convert to Sale</button>
       </div>
+      {% if h.customer_id %}
+      <div class="w-100 order-last" id="quoteReminder" hidden style="max-width:640px">
+        <input type="hidden" id="quoteCustomerId" value="{{ h.customer_id }}">
+        {{ reminder_panel(reminder, 'new', customer='#quoteCustomerId', compact=True) }}
+      </div>
+      {% endif %}
       {% endif %}
       <a class="btn btn-outline-dark" target="_blank" href="{{ url_for('quotations.index') }}{{ h.id }}/print?autoprint=1">Print</a>
       <a class="btn btn-outline-dark" id="pdfLink" href="{{ url_for('quotations.index') }}{{ h.id }}/pdf">Download PDF</a>
@@ -104,11 +111,24 @@
     document.body.appendChild(link); link.click(); link.remove();
     window.open(this.dataset.wa, '_blank', 'noopener');
   });
+  const quoteReminder = document.getElementById('quoteReminder');
+  document.getElementById('convertMethod')?.addEventListener('change', function () {
+    if (!quoteReminder) return;
+    quoteReminder.hidden = this.value !== 'credit';
+    if (!quoteReminder.hidden && window.ReminderPanel) ReminderPanel.refresh(quoteReminder.querySelector('[data-reminder-panel]'));
+  });
   document.getElementById('convertBtn')?.addEventListener('click', async function () {
     const method = document.getElementById('convertMethod').value;
+    const body = {payment_method: method};
+    if (method === 'credit' && quoteReminder && window.ReminderPanel) {
+      const panel = quoteReminder.querySelector('[data-reminder-panel]');
+      const problem = ReminderPanel.validate(panel);
+      if (problem) { alert(problem); return; }
+      body.reminder = ReminderPanel.value(panel);
+    }
     if (!confirm('Create a completed ' + method.toUpperCase() + ' sale from this quotation? Stock will be deducted now.')) return;
     this.disabled = true;
-    const response = await fetch('{{ url_for("quotations.index") }}{{ h.id }}/convert', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({payment_method: method})});
+    const response = await fetch('{{ url_for("quotations.index") }}{{ h.id }}/convert', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     const result = await response.json().catch(() => ({}));
     if (response.ok && result.success) { location.reload(); } else { this.disabled = false; alert(result.error || 'Could not convert this quotation.'); }
   });
@@ -120,5 +140,6 @@
     });
   });
 </script>
+<script src="{{ url_for('static', filename='js/reminder-panel.js') }}"></script>
 {{ customer_link_script() }}
 {% endblock %}

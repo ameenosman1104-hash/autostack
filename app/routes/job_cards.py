@@ -237,19 +237,23 @@ def invoice_screen(jid):
     except jc.JobCardError as exc:
         flash(str(exc), "warning")
         return redirect(url_for("job_cards.view", jid=jid))
-    return render_template("job_card_convert.html", data=data, is_admin=current_user.is_admin)
+    from ..services.reminder_schedule import panel
+    return render_template("job_card_convert.html", data=data, is_admin=current_user.is_admin,
+                           reminder=panel(current_user.tenant_id))
 
 
 @job_cards_bp.route("/<int:jid>/convert", methods=["POST"])
 @login_required
 def convert(jid):
     """Invoice a ready or completed job card through the POS engine. Repeat requests return the same invoice."""
+    from ..services.reminder_schedule import choice_from
     data = request.get_json(silent=True) or {}
     result = jconv.convert_job(
         current_user.tenant_id, jid, _actor(), data.get("payment_method", ""),
         can_convert=_can_convert(), is_admin=current_user.is_admin,
         payment_confirmed=bool(data.get("payment_confirmed")),
-        confirm_price_changes=bool(data.get("confirm_price_changes")))
+        confirm_price_changes=bool(data.get("confirm_price_changes")),
+        reminder=choice_from(data["reminder"]) if isinstance(data.get("reminder"), dict) else None)
     return jsonify({"success": True, **result}), (200 if result.get("duplicate") else 201)
 
 

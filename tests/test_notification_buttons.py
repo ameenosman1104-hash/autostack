@@ -88,7 +88,7 @@ def test_disabled_buttons_explain_why(live, outbox, viewport):
 
         page.goto(live["base"] + "/debtors/")
         rm = page.locator("#reminderModal")
-        page.locator(f'button[onclick="sendReminder({debtor_id("Recent Rita")})"]').click()
+        page.locator(f'table button[onclick="sendReminder({debtor_id("Recent Rita")})"]').click()
         expect(rm.locator(".rm-reasons")).to_contain_text("Send reminder is off: Email password not configured")
         expect(rm.locator(".rm-reasons")).to_contain_text("Open in WhatsApp is off: No valid phone number")
         expect(rm.locator(".rm-send")).to_be_disabled()
@@ -100,7 +100,7 @@ def test_disabled_buttons_explain_why(live, outbox, viewport):
         rm.locator(".modal-footer [data-bs-dismiss]").click(); expect(rm).to_be_hidden()
 
         save_setting(TID, "email_password", "app-password")
-        page.locator(f'button[onclick="sendReminder({debtor_id("Overdue Owen")})"]').click()
+        page.locator(f'table button[onclick="sendReminder({debtor_id("Overdue Owen")})"]').click()
         expect(rm.locator(".rm-send")).to_be_enabled()
         expect(rm.locator(".rm-whatsapp")).not_to_have_attribute("aria-disabled", "true")
         expect(rm.locator(".rm-reasons")).to_be_hidden()

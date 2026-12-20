@@ -181,25 +181,25 @@ class LaunchSafety(unittest.TestCase):
         self.assertEqual(deleted_value, "", "Password should be deleted")
 
     @at_date("2026-09-10")  # the schedule dates below are upcoming on this day
-    def test_reminder_display_ignores_stale_interval_cache(self):
-        self.db.save_setting(self.tid, "default_reminder_days", "28")
-        self.db.update_debtor(self.tid, self.did, reminder_mode="custom_interval",
-                              reminder_interval_days=7, next_reminder_date="2026-09-23")
-        self.assertEqual(self.db.next_reminder(self.db.get_debtor(self.tid,self.did),self.tid)[0], "16 Sep 2026")
+    def test_reminder_reschedule_and_defaults_do_not_move_saved_dates(self):
+        # Each debt stores its own schedule; the shop default only applies to new debts.
+        self.assertEqual(self.db.get_debtor(self.tid, self.did)["next_reminder_date"], "2026-10-07")
         token=self.login()
-        self.assertIn("16 Sep 2026", self.client.get("/debtors/").get_data(as_text=True))
-        result=self.client.post(f"/debtors/{self.did}/set-next-reminder",data={"csrf_token":token,"mode":"custom_interval","interval":"21"})
-        self.assertEqual(result.json["next_date"], "2026-09-30")
+        self.assertIn("07 Oct 2026", self.client.get("/debtors/").get_data(as_text=True))
+        result=self.client.post(f"/debtors/{self.did}/reminders",
+                                data={"csrf_token":token,"rem_next_date":"2026-09-30","rem_repeat":"custom","rem_repeat_days":"21"})
+        self.assertEqual(result.status_code, 303)
+        debtor = self.db.get_debtor(self.tid, self.did)
+        self.assertEqual((debtor["next_reminder_date"], debtor["repeat_days"], debtor["date_of_purchase"]),
+                         ("2026-09-30", 21, "2026-09-09"))               # purchase date unchanged
         self.assertIn("30 Sep 2026", self.client.get("/debtors/").get_data(as_text=True))
         self.db.save_setting(self.tid,"default_reminder_days","42")
         self.assertIn("30 Sep 2026", self.client.get("/debtors/").get_data(as_text=True))
-        result=self.client.post(f"/debtors/{self.did}/set-next-reminder",data={"csrf_token":token,"mode":"default"})
-        self.assertEqual(result.json["next_date"], "2026-10-21")
-        self.assertIn("21 Oct 2026",self.client.get("/debtors/").get_data(as_text=True))
-        self.db.update_debtor(self.tid,self.did,reminder_mode="manual",next_reminder_date="2026-09-18")
-        page=self.client.get("/debtors/").get_data(as_text=True)
-        self.assertIn("18 Sep 2026",page)
-        self.assertIn("Custom reminder date",page)
+        result=self.client.post(f"/debtors/{self.did}/reminders",
+                                data={"csrf_token":token,"rem_next_date":"2026-09-01"})   # before the purchase
+        self.assertEqual(self.db.get_debtor(self.tid, self.did)["next_reminder_date"], "2026-09-30")
+        page=self.client.get(f"/debtors/{self.did}").get_data(as_text=True)
+        self.assertIn("Every 21 days", page)
 
     @at_date("2026-10-20")
     def test_overdue_schedule_is_shown_as_overdue(self):
@@ -228,10 +228,13 @@ class LaunchSafety(unittest.TestCase):
         self.assertIn("30 Sep 2026</span>", page)
         self.assertNotIn(">OVERDUE<", page)
 
-    def test_custom_save_advances_past_successful_send(self):
-        self.db.update_debtor(self.tid,self.did,last_reminded="2026-09-25")
-        self.assertEqual(self.db.set_custom_interval_reminder(self.tid,self.did,7),"2026-09-30")
-        self.assertEqual(self.db.calculate_next_reminder(self.tid,self.did),"2026-09-30")
+    def test_successful_reminder_advances_from_the_day_it_succeeded(self):
+        from app.services import reminder_schedule
+        self.db.update_debtor(self.tid, self.did, repeat_days=7)
+        self.assertEqual(reminder_schedule.advance(self.tid, self.did, "2026-09-25"), "2026-10-02")
+        self.assertEqual(self.db.calculate_next_reminder(self.tid,self.did),"2026-10-02")
+        self.db.update_debtor(self.tid, self.did, repeat_days=0)                  # remind once only
+        self.assertIsNone(reminder_schedule.advance(self.tid, self.did, "2026-10-02"))
 
     def test_partial_payment_consistent(self):
         self.db.add_payment(self.tid,self.did,250,recorded_by="test")
@@ -260,19 +263,19 @@ class LaunchSafety(unittest.TestCase):
         self.assertFalse(ok)
         sender.assert_not_called()
 
-    def test_default_and_custom_reminders(self):
-        self.db.save_setting(self.tid,"default_reminder_days","28")
-        self.assertEqual(self.db.calculate_next_reminder(self.tid,self.did),"2026-10-07")
-        self.db.set_custom_interval_reminder(self.tid,self.did,56)
+    def test_new_debts_copy_the_default_and_keep_it(self):
+        self.assertEqual(self.db.calculate_next_reminder(self.tid,self.did),"2026-10-07")     # 28 days, stored
         self.db.save_setting(self.tid,"default_reminder_days","42")
-        self.assertEqual(self.db.calculate_next_reminder(self.tid,self.did),"2026-11-04")
-        self.assertEqual(self.db.set_default_reminder_mode(self.tid,self.did),"2026-10-21")
+        self.assertEqual(self.db.calculate_next_reminder(self.tid,self.did),"2026-10-07")     # not moved
+        other = self.db.add_debtor(self.tid,"Second","","second@example.com",100,"2026-09-09","email",28,"")
+        self.assertEqual(self.db.get_debtor(self.tid, other)["next_reminder_date"], "2026-10-21")
         self.db.update_debtor(self.tid,self.did,reminder_mode="manual",next_reminder_date="2026-09-20")
         self.assertEqual(self.db.calculate_next_reminder(self.tid,self.did),"2026-09-20")
 
-    def test_recurring_schedule_uses_purchase_anchor(self):
+    def test_legacy_rows_keep_the_purchase_anchor(self):
+        # Rows from before the unified schedule (frozen by the migration with this same rule).
         self.db.save_setting(self.tid,"default_reminder_days","28")
-        self.db.update_debtor(self.tid,self.did,last_reminded="2026-10-10")
+        self.db.update_debtor(self.tid,self.did,reminder_mode="default",last_reminded="2026-10-10")
         self.assertEqual(self.db.calculate_next_reminder(self.tid,self.did),"2026-11-04")
 
     def test_registered_pages_render(self):
@@ -294,7 +297,7 @@ class LaunchSafety(unittest.TestCase):
         response=self.client.post("/settings/",data={"csrf_token":token,"default_reminder_days":"42","email_password":""})
         self.assertEqual(response.status_code,302)
         self.assertEqual(self.db.get_setting(self.tid,"email_password"),"test-only-credential")
-        self.assertEqual(self.db.get_debtor(self.tid,self.did)["next_reminder_date"],"2026-10-21")
+        self.assertEqual(self.db.get_debtor(self.tid,self.did)["next_reminder_date"],"2026-10-07")  # defaults never move saved debts
 
     def test_csrf_required(self):
         self.assertEqual(self.client.post("/login",data={"username":self.username}).status_code,400)

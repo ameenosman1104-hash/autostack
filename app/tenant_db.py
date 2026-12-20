@@ -323,6 +323,17 @@ def add_debtor(tid, name=None, phone=None, email=None, amount_owed=None,
     Keyword arguments can also include sync metadata: external_key, external_source,
     reminder_mode, reminder_interval_days, next_reminder_date, etc.
     """
+    # Every new debt gets its own stored reminder schedule (the shop defaults, or the choice made for it).
+    choice = kwargs.pop("reminder_choice", None)
+    if kwargs.get("reminder_mode") != "scheduled":
+        from .services import reminder_schedule
+        try:
+            wanted = choice or reminder_schedule.legacy_choice(date_of_purchase, kwargs)
+            kwargs.update(reminder_schedule.build(tid, date_of_purchase, wanted))
+        except reminder_schedule.ScheduleError:
+            if choice:
+                raise
+            kwargs.update(reminder_mode="scheduled", next_reminder_date=None)
     conn = get_conn(tid)
 
     # Build insert with all provided columns
@@ -335,7 +346,8 @@ def add_debtor(tid, name=None, phone=None, email=None, amount_owed=None,
     extra_cols = {"customer_id", "external_key", "external_source", "reminder_mode",
                   "reminder_interval_days", "next_reminder_date", "last_payment_date",
                   "total_paid_to_date", "is_paid", "status", "reminders_paused_until",
-                  "last_reminded", "sync_status", "due_date", "sync_snapshot", "sync_pending"}
+                  "last_reminded", "sync_status", "due_date", "sync_snapshot", "sync_pending",
+                  "repeat_days", "reminder_method"}
 
     for key in sorted(extra_cols):
         if key in kwargs:
@@ -403,8 +415,8 @@ def update_debtor(tid, did, **kwargs):
 def reminder_date(debtor, default_days):
     """Resolve the saved schedule, never treating a cached date as an interval."""
     from .validation import reminder_interval
-    if debtor.get("reminder_mode") in ("manual", "custom"):
-        return debtor.get("next_reminder_date")
+    if debtor.get("reminder_mode") in ("manual", "custom", "scheduled"):
+        return debtor.get("next_reminder_date")     # 'scheduled': the debt's own stored schedule
     if not debtor.get("date_of_purchase"):
         raise ValueError("Debtor missing purchase date")
     days = reminder_interval(debtor.get("reminder_interval_days") if debtor.get("reminder_mode") == "custom_interval" else default_days)
@@ -425,60 +437,6 @@ def calculate_next_reminder(tid, did):
     value = reminder_date(debtor, get_setting(tid, "default_reminder_days", "28"))
     update_debtor(tid,did,next_reminder_date=value)
     return value
-
-
-def set_custom_interval_reminder(tid, did, interval_days):
-    """Set a custom interval reminder for a debtor (calculates from purchase date).
-
-    Args:
-        tid: Tenant ID
-        did: Debtor ID
-        interval_days: Interval in days (e.g., 7, 14, 21, 28, 42, 56)
-
-    Returns:
-        The calculated next reminder date, or None if error
-    """
-    try:
-        debtor = get_debtor(tid, did)
-        if not debtor:
-            return None
-
-        from .validation import reminder_interval
-        interval_days = reminder_interval(interval_days)
-        schedule = dict(debtor, reminder_mode="custom_interval", reminder_interval_days=interval_days)
-        next_date_str = reminder_date(schedule, 28)
-
-        # Update debtor with custom interval mode
-        update_debtor(tid, did,
-                     reminder_mode="custom_interval",
-                     next_reminder_date=next_date_str,
-                     reminder_interval_days=int(interval_days))
-
-        return next_date_str
-    except Exception as e:
-        print(f"Error setting custom interval reminder: {e}")
-        return None
-
-
-def set_default_reminder_mode(tid, did):
-    """Set a debtor back to DEFAULT mode (recalculates from purchase date).
-
-    Args:
-        tid: Tenant ID
-        did: Debtor ID
-
-    Returns:
-        The calculated next reminder date, or None if error
-    """
-    try:
-        # Update to default mode
-        update_debtor(tid, did, reminder_mode="default")
-
-        # Recalculate the date
-        return calculate_next_reminder(tid, did)
-    except Exception as e:
-        print(f"Error setting default reminder mode: {e}")
-        return None
 
 
 def shop_business_today(tid):
@@ -1790,10 +1748,23 @@ def _allocate_invoice_number(conn, tid):
 
 # ── PHASE C.1: Atomic Sale Transaction Engine ─────────────────────────────────
 
+def _record_sale_consent(tid, did, created_by):
+    """The owner ticked that the customer agreed to email reminders. Recorded after the sale; never undoes it."""
+    from .services import consent
+    from .services.debt_notifier import _extract_email
+    debtor = get_debtor(tid, did)
+    address = _extract_email((debtor or {}).get("email") or "")
+    try:
+        consent.record(tid, debtor, "email", "given", address, str(created_by or ""))
+        return "recorded"
+    except Exception as exc:
+        return f"not recorded: {exc}"
+
+
 def complete_sale(tid, idempotency_key, items,
                   customer_id=None, payment_method="cash", sale_date=None,
                   discount=0, notes="", created_by=None, invoice_number=None,
-                  before_commit=None):
+                  before_commit=None, reminder=None):
     """
     Atomically process a complete POS transaction.
 
@@ -1902,6 +1873,12 @@ def complete_sale(tid, idempotency_key, items,
                 date.fromisoformat(sale_date)
             except ValueError:
                 raise ValueError(f"Invalid sale_date format: {sale_date}")
+
+        # A credit sale's payment reminders: checked before anything is written; invalid choices stop the sale.
+        schedule = None
+        if payment_method == 'credit':
+            from .services import reminder_schedule
+            schedule = reminder_schedule.build(tid, sale_date, reminder, conn=conn)
 
         # ── 5. Aggregate product quantities by product_id ──
         items_by_product = {}
@@ -2128,8 +2105,9 @@ def complete_sale(tid, idempotency_key, items,
             new_debtor_id = conn.execute(
                 """INSERT INTO debtors
                    (name, customer_id, phone, email, amount_owed, date_of_purchase,
-                    status, is_paid, notify_method, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
+                    status, is_paid, notify_method, reminder_mode, next_reminder_date, repeat_days,
+                    reminder_method, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
                 (customer['name'] if customer else 'Unknown',
                  customer_id,
                  phone,
@@ -2138,7 +2116,9 @@ def complete_sale(tid, idempotency_key, items,
                  sale_date,
                  'DUE',
                  0,
-                 notify)
+                 notify,
+                 schedule['reminder_mode'], schedule['next_reminder_date'], schedule['repeat_days'],
+                 schedule['reminder_method'])
             ).lastrowid
 
             # Link debtor to invoice
@@ -2164,6 +2144,8 @@ def complete_sale(tid, idempotency_key, items,
         # ── 17. COMMIT ──
         conn.commit()
 
+        if new_debtor_id and reminder and reminder.get("consent"):
+            result["reminder_consent"] = _record_sale_consent(tid, new_debtor_id, created_by)
         return result
 
     except Exception as e:

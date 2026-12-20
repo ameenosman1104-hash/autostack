@@ -20,7 +20,8 @@ pos_bp = Blueprint("pos", __name__)
 def index():
     """POS main page."""
     tid = current_user.tenant_id
-    return render_template("pos.html", tenant_id=tid)
+    from ..services.reminder_schedule import panel
+    return render_template("pos.html", tenant_id=tid, reminder=panel(tid))
 
 
 @pos_bp.route("/products/search")
@@ -70,6 +71,14 @@ def get_services():
     return jsonify(results)
 
 
+def _reminder_choice(data):
+    """The reminder panel's choice for a credit sale (shop defaults when nothing was changed)."""
+    from ..services.reminder_schedule import choice_from
+    if data.get("payment_method") != "credit" or not isinstance(data.get("reminder"), dict):
+        return None
+    return choice_from(data["reminder"])
+
+
 @pos_bp.route("/complete", methods=["POST"])
 @login_required
 def complete_sale_route():
@@ -94,7 +103,8 @@ def complete_sale_route():
             payment_method=data.get("payment_method", "cash"),
             discount=float(data.get("discount", 0)),
             notes=data.get("notes", ""),
-            created_by=current_user.id
+            created_by=current_user.id,
+            reminder=_reminder_choice(data),
         )
 
         return jsonify(result), 200

@@ -335,7 +335,7 @@ def _mark_converted(conn, quotation_id, invoice_id, actor, number):
     _event(conn, quotation_id, "converted", actor, f"{number} -> invoice {invoice_id}")
 
 
-def convert_to_sale(tid, quotation_id, actor, payment_method="cash"):
+def convert_to_sale(tid, quotation_id, actor, payment_method="cash", reminder=None):
     """Turn an accepted quotation into a completed POS sale using the existing transaction engine.
 
     Stock is checked and deducted by complete_sale only when the sale commits. The quotation is
@@ -389,7 +389,7 @@ def convert_to_sale(tid, quotation_id, actor, payment_method="cash"):
             tid, idempotency_key=f"quotation-{quotation_id}", items=lines,
             customer_id=header["customer_id"], payment_method=payment_method,
             discount=header["discount_total"], notes=f"From quotation {number}",
-            created_by=actor, before_commit=link)
+            created_by=actor, before_commit=link, reminder=reminder)
     except QuotationError:
         raise
     except ValueError as exc:

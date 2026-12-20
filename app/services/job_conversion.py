@@ -109,7 +109,7 @@ def _invoice_number(conn, invoice_id):
 
 
 def convert_job(tid, job_id, actor, payment_method, *, can_convert, is_admin=False,
-                payment_confirmed=False, confirm_price_changes=False):
+                payment_confirmed=False, confirm_price_changes=False, reminder=None):
     if not can_convert:
         raise jc.JobCardError("You are not authorised to convert job cards to invoices")
     if payment_method not in PAYMENT_METHODS:
@@ -193,7 +193,8 @@ def convert_job(tid, job_id, actor, payment_method, *, can_convert, is_admin=Fal
         result = complete_sale(
             tid, idempotency_key=f"{IDEMPOTENCY_PREFIX}{int(job_id)}", items=sale_items,
             customer_id=header["customer_id"], payment_method=payment_method,
-            discount=plan["discount"], notes=note, created_by=actor, before_commit=link)
+            discount=plan["discount"], notes=note, created_by=actor, before_commit=link,
+            reminder=reminder if payment_method == "credit" else None)
     except QuotationError:
         raise
     except ValueError as exc:

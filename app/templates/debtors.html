@@ -8,9 +8,9 @@
     <a href="{{ url_for('debtors.customer_links') }}" class="btn btn-outline-warning" id="linkCustomersBtn">
       <i class="bi bi-link-45deg me-1"></i>Link to customers ({{ unlinked_count }})</a>
     {% endif %}
-    <button class="btn btn-outline-secondary" title="Reminder Settings" onclick="showReminderSettings('{{ default_reminder_days }}')">
+    <a class="btn btn-outline-secondary" title="Payment reminder defaults" href="{{ url_for('settings.index') }}#paymentReminders">
       <i class="bi bi-clock me-1"></i>Reminder Settings
-    </button>
+    </a>
     <a href="{{ url_for('debtors.import_history') }}" class="btn btn-outline-info"><i class="bi bi-clock-history me-1"></i>Import History</a>
     {% if sync_enabled %}
     <a href="{{ url_for('debtors.sync_history') }}" class="btn btn-outline-info"><i class="bi bi-diagram-3 me-1"></i>Sync History</a>
@@ -95,6 +95,38 @@
     </div>
   </div>
 </div>
+
+{% if reminders_due %}
+<div class="card mb-3 border-warning" id="remindersDue">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <h6 class="mb-0"><i class="bi bi-bell me-2"></i>Reminders due ({{ reminders_due|length }})</h6>
+    <span class="small text-muted">For you to action today</span>
+  </div>
+  <ul class="list-group list-group-flush">
+    {% for r in reminders_due %}
+    <li class="list-group-item d-flex flex-wrap align-items-center gap-2" data-due-debtor="{{ r.id }}">
+      <div class="me-auto">
+        <a href="{{ url_for('debtors.detail', did=r.id) }}" class="fw-semibold">{{ r.name }}</a>
+        <span class="small text-muted">· {{ r.balance }} · due {{ r.due_text }}{% if r.overdue_days > 0 %} ({{ r.overdue_days }} day{{ 's' if r.overdue_days != 1 }} ago){% endif %}</span>
+        <div class="small text-muted">{{ r.method_label }}{% if r.method in ('auto', 'both') %} — {{ r.automatic.text }}{% endif %}</div>
+      </div>
+      <div class="btn-group btn-group-sm flex-wrap">
+        <button type="button" class="btn btn-outline-primary" onclick="sendReminder({{ r.id }})"><i class="bi bi-envelope me-1"></i>Send Reminder</button>
+        <form method="POST" action="{{ url_for('debtors.mark_reminded', did=r.id) }}" class="d-inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="next" value="{{ request.path }}">
+          <button type="submit" class="btn btn-outline-success rounded-0"><i class="bi bi-check2 me-1"></i>Mark as Reminded</button>
+        </form>
+        <a class="btn btn-outline-secondary" href="{{ url_for('debtors.detail', did=r.id) }}#paymentReminders"><i class="bi bi-calendar-event me-1"></i>Reschedule</a>
+        <form method="POST" action="{{ url_for('debtors.pause_reminders_endpoint', did=r.id) }}" class="d-inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="pause_until" value="indefinite"><input type="hidden" name="next" value="{{ request.path }}">
+          <button type="submit" class="btn btn-outline-warning rounded-start-0"><i class="bi bi-pause me-1"></i>Pause Reminders</button>
+        </form>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
 
 <!-- Filter tabs -->
 <ul class="nav nav-tabs mb-3">
@@ -187,9 +219,9 @@
                 {% elif rs == 'due_today' %}<span class="text-warning fw-bold">TODAY</span>
                 {% else %}<span title="{{ d.reminder_tooltip }}">{{ d.next_reminder }}</span><br><span class="badge bg-light text-dark" style="font-size:0.7rem;">{{ d.reminder_indicator }}</span>{% endif %}
               </div>
-              <button class="btn btn-sm btn-outline-secondary" title="Change reminder settings" onclick="showDebtorReminderModal({{ d.id }}, '{{ d.name }}', '{{ d.get('reminder_mode', 'default') }}', '{{ d.get('reminder_interval_days', default_reminder_days) }}')">
+              {% if not d.is_paid and d.status != 'CANCELLED' %}<a class="btn btn-sm btn-outline-secondary" title="Change this debt's reminders" aria-label="Change reminders for {{ d.name }}" href="{{ url_for('debtors.detail', did=d.id) }}#paymentReminders">
                 <i class="bi bi-clock" style="font-size:0.75rem;"></i>
-              </button>
+              </a>{% endif %}
             </div>
           </td>
           <td class="text-center">
@@ -273,6 +305,11 @@
             <dt>Send by</dt><dd class="rm-channel"></dd>
             <dt>Still owed</dt><dd class="rm-amount"></dd>
           </dl>
+          <div class="rm-debts small mb-2" hidden>
+            <div class="fw-semibold">This email covers <span class="rm-debt-count"></span> debts of this customer:</div>
+            <ul class="mb-1 rm-debt-list"></ul>
+            <div>Total: <strong class="rm-total"></strong>. Only these debts move to their next reminder date if it is sent.</div>
+          </div>
           <div class="rm-problem small text-danger mb-2" hidden></div>
           <div class="rm-today small mb-2" hidden></div>
           <div class="small text-muted mb-1">Message</div>
@@ -355,8 +392,14 @@
     q('.rm-preview').hidden = false;
     q('.rm-to').textContent = p.recipient || 'No contact saved';
     q('.rm-channel').textContent = p.channel_name || '—';
-    q('.rm-amount').textContent = p.amount;
+    q('.rm-amount').textContent = (p.debts && p.debts.length > 1) ? p.total : p.amount;
     q('.rm-message').textContent = p.message;
+    const debts = q('.rm-debts'), list = q('.rm-debt-list'); list.replaceChildren();
+    debts.hidden = !(p.debts && p.debts.length > 1);
+    if (!debts.hidden) {
+      q('.rm-debt-count').textContent = p.debts.length; q('.rm-total').textContent = p.total;
+      p.debts.forEach(x => { const li = document.createElement('li'); li.textContent = 'Purchase ' + x.date + ': ' + x.amount + (x.id === p.debtor_id ? ' (this debt)' : ''); list.append(li); });
+    }
     show(q('.rm-problem'), '');                         // the reason is listed with the buttons below
     show(q('.rm-today'), p.today === 'already_sent' ? 'A reminder was already sent to this customer today. It will not be sent again today.'
                        : p.today === 'uncertain' ? 'An earlier reminder today may have gone through (the connection broke while sending).' : '');
@@ -580,73 +623,6 @@ window.showPaymentQuickRecord = function(did, name, amountOwed) {
   new bootstrap.Modal(document.getElementById('quickPaymentModal')).show();
 };
 
-// ── Global Reminder Settings Modal ──────────────────────────────
-window.showReminderSettings = function(defaultDays) {
-  // This just shows the settings modal
-  // The actual setting is saved via the Settings page
-  alert('Reminder Settings are configured in Settings → Debtor Reminders\n\nCurrent Default: ' + defaultDays + ' days from each debtor\'s purchase date');
-};
-
-// ── Debtor-Specific Reminder Modal ──────────────────────────────
-window.showDebtorReminderModal = function(did, name, currentMode, currentInterval) {
-  document.getElementById('drmDebtorName').textContent = name;
-
-  // Pre-select based on current mode
-  const useDefaultRadio = document.getElementById('drmUseDefault');
-  const setCustomRadio = document.getElementById('drmSetCustom');
-
-  if (currentMode === 'custom_interval') {
-    setCustomRadio.checked = true;
-    document.getElementById('drmCustomInterval').value = currentInterval;
-  } else {
-    useDefaultRadio.checked = true;
-  }
-
-  // Show/hide custom interval dropdown based on selection
-  function updateDisplay() {
-    document.getElementById('drmCustomIntervalGroup').style.display = setCustomRadio.checked ? '' : 'none';
-  }
-
-  useDefaultRadio.addEventListener('change', updateDisplay);
-  setCustomRadio.addEventListener('change', updateDisplay);
-  updateDisplay();
-
-  const form = document.getElementById('debtorReminderForm');
-  form.onsubmit = function(e) {
-    e.preventDefault();
-
-    const data = new FormData();
-    if (useDefaultRadio.checked) {
-      data.append('mode', 'default');
-    } else {
-      data.append('mode', 'custom_interval');
-      const interval = document.getElementById('drmCustomInterval').value;
-      if (!interval) {
-        alert('Please select an interval');
-        return;
-      }
-      data.append('interval', interval);
-    }
-
-    fetch(`/debtors/${did}/set-next-reminder`, {
-      method: 'POST',
-      body: data
-    }).then(r => r.json()).then(d => {
-      if (d.ok) {
-        bootstrap.Modal.getInstance(document.getElementById('debtorReminderModal')).hide();
-        alert(d.msg);
-        location.reload();
-      } else {
-        alert('Error: ' + (d.msg || 'Failed to update reminder'));
-      }
-    }).catch(e => {
-      alert('Error: ' + e.message);
-    });
-  };
-
-  new bootstrap.Modal(document.getElementById('debtorReminderModal')).show();
-};
-
 // ── Excel/API Sync ──────────────────────────────────────────────────────────
 window.syncNow = function() {
   const btn = event.target.closest('button');
@@ -672,62 +648,6 @@ window.syncNow = function() {
     });
 };
 </script>
-
-<!-- Modal: Debtor Reminder Settings -->
-<div class="modal fade" id="debtorReminderModal" tabindex="-1">
-  <div class="modal-dialog modal-dialog-centered">
-    <div class="modal-content">
-      <div class="modal-header border-0">
-        <h5 class="modal-title"><i class="bi bi-clock me-2"></i>Reminder Settings</h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-      </div>
-      <form id="debtorReminderForm">
-<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <div class="modal-body">
-          <p class="text-muted mb-4">Configure reminder for <span id="drmDebtorName" class="fw-semibold"></span></p>
-
-          <!-- Use Default Option -->
-          <div class="form-check mb-4 p-3" style="background: var(--bg-secondary); border-radius: 6px;">
-            <input class="form-check-input" type="radio" id="drmUseDefault" name="reminderChoice" value="default" checked>
-            <label class="form-check-label fw-semibold" for="drmUseDefault">Use Default</label>
-            <div class="text-muted small mt-2" style="margin-left: 1.5rem;">
-              Reminder is calculated from Purchase Date + global default period.
-              <br>When the global default changes, this debtor will recalculate automatically.
-            </div>
-          </div>
-
-          <!-- Set Custom Interval Option -->
-          <div class="form-check mb-3 p-3" style="background: var(--bg-secondary); border-radius: 6px;">
-            <input class="form-check-input" type="radio" id="drmSetCustom" name="reminderChoice" value="custom_interval">
-            <label class="form-check-label fw-semibold" for="drmSetCustom">Set Custom Interval</label>
-            <div class="text-muted small mt-2" style="margin-left: 1.5rem;">
-              Reminder is calculated from Purchase Date + your chosen interval.
-              <br>This interval will NOT change even if the global default changes.
-            </div>
-          </div>
-
-          <!-- Custom Interval Dropdown -->
-          <div id="drmCustomIntervalGroup" class="mb-3" style="display:none; margin-left: 1.5rem;">
-            <label class="form-label fw-semibold">Reminder Interval</label>
-            <select id="drmCustomInterval" class="form-select">
-              <option value="">-- Select interval --</option>
-              <option value="7">Every week (7 days)</option>
-              <option value="14">Every 2 weeks (14 days)</option>
-              <option value="21">Every 3 weeks (21 days)</option>
-              <option value="28">Every 4 weeks (28 days)</option>
-              <option value="42">Every 6 weeks (42 days)</option>
-              <option value="56">Every 8 weeks (56 days)</option>
-            </select>
-          </div>
-        </div>
-        <div class="modal-footer border-0">
-          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save Settings</button>
-        </div>
-      </form>
-    </div>
-  </div>
-</div>
 
 <script>
 async function loadConnectedDebtorSource() {

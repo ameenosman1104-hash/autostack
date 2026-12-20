@@ -51,7 +51,7 @@ def tested(client, *channels):
 
 def save_form(client, **fields):
     data = {"default_reminder_days": "28", "auto_settings_present": "1", "auto_reminders_time": "09:00",
-            "auto_reminders_repeat_days": "14", "auto_reminders_daily_limit": "20"}
+            "reminder_repeat_days": "14", "reminder_default_method": "internal", "auto_reminders_daily_limit": "20"}
     for kind in auto.ALERT_KINDS:
         freq, day, at = auto.ALERT_DEFAULTS[kind]
         data.update({f"auto_alert_{kind}_frequency": freq, f"auto_alert_{kind}_weekday": str(day),
@@ -71,6 +71,12 @@ def low_stock_mails(outbox):
 
 def emails_to(outbox, address):
     return [m for to, m in outbox.emails if to == address]
+
+
+def reminder_job(did):
+    """The per-customer automatic reminder job (one email per customer per day)."""
+    from app.services.debtor_reminders import group_key
+    return "reminder:" + group_key(get_debtor(TID, did))
 
 
 def runs(job):
@@ -120,7 +126,9 @@ def test_switching_on_needs_a_passed_test_with_the_saved_details(shop, outbox, c
     ({"auto_reminders_time": "18:30"}, "between 08:00 and 17:30"),
     ({"auto_reminders_daily_limit": "0"}, "from 1 to 100"),
     ({"auto_reminders_daily_limit": "101"}, "from 1 to 100"),
-    ({"auto_reminders_repeat_days": "3"}, "every 7, 14 or 30 days"),
+    # The old automatic-only repeat setting was replaced by each debt's own repeat; its default is checked instead.
+    ({"reminder_repeat_days": "custom", "reminder_repeat_days_custom": "400"}, "from 1 to 365"),
+    ({"default_reminder_days": "custom", "default_reminder_days_custom": "0"}, "from 1 to 365"),
     ({"auto_alert_low_stock_time": "05:00"}, "between 06:00 and 20:00"),
     ({"auto_alert_debtors_weekday": "9"}, "Choose a weekday"),
 ])
@@ -331,7 +339,7 @@ def test_consent_is_checked_again_right_before_sending(reminders, outbox, clock)
         auto.run_reminders(TID)
     finally:
         auto.eligible_reminders = real
-    assert not outbox.emails and runs(f"reminder:{did}")[0]["status"] == "skipped"
+    assert not outbox.emails and runs(reminder_job(did))[0]["status"] == "skipped"
     assert debtor_reminders.preview(TID, did)["consent"]["status"] == "withdrawn"
 
 
@@ -400,14 +408,14 @@ def test_an_unsure_reminder_is_not_resent_automatically(reminders, outbox, clock
                         if unsure["on"] else real(*a, **k))
     clock.set("2026-12-21", "09:05")
     auto.run_reminders(TID)
-    assert runs(f"reminder:{did}")[0]["status"] == "uncertain"
+    assert runs(reminder_job(did))[0]["status"] == "uncertain"
     unsure["on"] = False
     for day in ("2026-12-22", "2026-12-23"):
         clock.set(day, "09:05")
         auto.run_reminders(TID)
     assert not emails_to(outbox, "owen@customer.test")                   # counted as reminded on the 21st
-    assert auto.reminder_problem(TID, get_debtor(TID, did), datetime(2026, 12, 23).date(), 14).startswith(
-        "Reminded on 2026-12-21")
+    assert auto.reminder_problem(TID, get_debtor(TID, did), datetime(2026, 12, 23).date()).startswith(
+        "An earlier reminder on 2026-12-21 may have been sent")
 
 
 def test_settings_show_the_first_day_count_and_backlog(reminders, clock):
@@ -417,7 +425,7 @@ def test_settings_show_the_first_day_count_and_backlog(reminders, clock):
     save_setting(TID, "auto_reminders_daily_limit", "3")
     page = reminders.get("/settings/").get_data(as_text=True)
     forecast = page.split('id="autoReminderForecast"')[1].split("</div>\n      </div>")[0]
-    assert "4 customer(s) are due a reminder today" in forecast
+    assert "4 customer(s) are due an automatic email today" in forecast
     assert "3 would be sent on the first day" in forecast and "1 would wait" in forecast
     assert "2 not agreed" in forecast                                     # Overdue Owen and Recent Rita
 
@@ -573,13 +581,13 @@ def test_a_run_inside_grace_still_stops_at_six(reminders, outbox, clock, monkeyp
     save_setting(TID, "auto_reminders_time", "17:30")
     clock.set("2026-12-21", "17:59")
     from app.services import debtor_reminders
-    real = debtor_reminders.send
+    real = debtor_reminders.send_automatic
 
     def slow_send(*args, **kwargs):                                     # each send takes a minute
         result = real(*args, **kwargs)
         clock.now += timedelta(minutes=1)
         return result
-    monkeypatch.setattr(debtor_reminders, "send", slow_send)
+    monkeypatch.setattr(debtor_reminders, "send_automatic", slow_send)
     auto.run_reminders(TID)
     assert len(outbox.emails) == 1 and "Stopped at 18:00" in runs("reminders")[0]["detail"]
 
@@ -640,12 +648,12 @@ def test_settings_and_consent_in_a_browser(live, outbox, viewport):
         expect(row.locator(".auto-weekday-box")).to_be_hidden()
         row.locator(".auto-frequency").select_option("weekly")
         expect(row.locator(".auto-weekday-box")).to_be_visible()
-        expect(page.locator("#autoReminderForecast")).to_contain_text("customer(s) are due a reminder today")
+        expect(page.locator("#autoReminderForecast")).to_contain_text("customer(s) are due an automatic email today")
         assert page.evaluate("document.documentElement.scrollWidth") <= viewport["width"] + 1
 
         did = debtor_id("Overdue Owen")
         page.goto(live["base"] + "/debtors/")
-        page.locator(f'button[onclick="sendReminder({did})"]').click()
+        page.locator(f'table button[onclick="sendReminder({did})"]').click()
         rm = page.locator("#reminderModal")
         expect(rm.locator(".rm-consent-text")).to_contain_text("Not agreed")
         page.once("dialog", lambda d: d.accept())
