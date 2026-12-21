@@ -106,7 +106,7 @@
           <button type="button" class="ai-chip" data-q="{{ q }}">{{ q }}</button>
           {% endfor %}
         </div>
-        <div class="d-flex gap-2 align-items-center mt-2">
+        <div class="ai-ask-meta">
           <button type="button" class="btn btn-sm btn-outline-info text-nowrap flex-shrink-0" id="explainBtn" data-period="{{ period_kind if period_kind in ['today','week','month','last_month','last_30','last_90'] else 'month' }}">
             <i class="bi bi-lightbulb me-1"></i>Explain this period</button>
           <span class="ai-muted small" id="usageLine">{% if ai_on %}{{ usage.question_limit - usage.questions_today }} questions left today · {{ usage.cost_zar_cents|rand }} of {{ usage.budget_zar_cents|rand }} used this month{% endif %}</span>
@@ -349,7 +349,13 @@
   .ai-priority-detail { font-size:.86rem; color: var(--text-secondary); margin:.15rem 0 .2rem; }
   .ai-link { font-size:.84rem; color: var(--accent-primary); text-decoration:none; }
   .ai-link:hover { text-decoration:underline; }
-  .ai-ask { display:flex; gap:.4rem; }
+  .ai-ask { display:flex; gap:.4rem; align-items:stretch; }
+  .ai-ask #askInput { flex:1 1 auto; min-width:0; }
+  .ai-ask #askBtn { flex:0 0 auto; width:auto !important; padding-left:.8rem; padding-right:.8rem; }
+  .ai-ask-meta { display:flex; flex-wrap:wrap; gap:.4rem .6rem; align-items:center; margin-top:.5rem; }
+  .ai-ask-meta #usageLine { min-width:0; flex:1 1 12rem; }
+  .ai-answer-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:.3rem .6rem; margin-bottom:.25rem; }
+  .ai-answer-head strong { flex:1 1 14rem; min-width:0; }
   .ai-examples { display:flex; flex-wrap:wrap; gap:.3rem; margin-top:.5rem; }
   .ai-chip { font-size:.76rem; padding:.2rem .55rem; border-radius:999px; border:1px solid var(--ai-line); background:transparent; color:var(--text-secondary); }
   .ai-chip:hover { border-color: var(--accent-primary); color: var(--accent-primary); }
@@ -422,7 +428,7 @@
 
   function render(result, question) {
     answer.replaceChildren(); answer.hidden = false;
-    const head = el('div', 'd-flex justify-content-between align-items-center gap-2 mb-1');
+    const head = el('div', 'ai-answer-head');
     head.appendChild(el('strong', null, question || 'Explanation'));
     const tag = result.mode === 'ai' ? el('span', 'ai-tag ai-tag-ai', 'AI explanation — check before acting')
                                      : el('span', 'ai-tag ai-tag-calc', 'Calculated figures');

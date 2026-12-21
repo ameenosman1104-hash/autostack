@@ -18,7 +18,7 @@ PRICES_USD_PER_MILLION = {
     "gpt-5.4-mini": {"input": Decimal("0.75"), "cached": Decimal("0.075"), "output": Decimal("4.50")},
 }
 DEFAULT_MODEL = "gpt-5.4-nano"
-PROMPT_VERSION = "autostack-ai-v2"
+PROMPT_VERSION = "autostack-ai-v5"
 
 QUESTION_MAX_CHARS = 300
 REQUEST_TIMEOUT_SECONDS = 20

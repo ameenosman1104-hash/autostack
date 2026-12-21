@@ -789,3 +789,17 @@ def test_logout_revokes_old_advisor_cookie():
     response = client.get("/ai/")
     assert response.status_code == 302
     assert "/ai/unlock" in response.headers["Location"]
+
+
+def test_verifier_allows_identifiers_from_any_tool_list_but_no_figures():
+    from types import SimpleNamespace
+    results = [{"tool": "top_sellers", "data": {"items": [{"item": "205/55R16", "code": ""}]}, "display": [], "notes": []},
+               {"tool": "slow_stock", "data": {"items": [{"product": "Pirelli P Zero 225/45R17", "code": "PI-2254517"}]},
+                "display": [], "notes": []}]
+    parsed = SimpleNamespace(answer="205/55R16 sells best. Stop ordering the Pirelli P Zero 225/45R17 (PI-2254517). "
+                                    "It made 12 sales.", key_points=["225/45R17 is not selling", "Sold 4 units"],
+                             actions=[], missing_information=[])
+    checked = advisor.verify(parsed, results)
+    assert "205/55R16 sells best." in checked["answer"] and "PI-2254517" in checked["answer"]
+    assert "12" not in checked["answer"] and checked["key_points"] == ["225/45R17 is not selling"]
+    assert checked["removed"] == 2
