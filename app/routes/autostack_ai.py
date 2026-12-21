@@ -7,7 +7,6 @@ from flask import Blueprint, abort, flash, jsonify, redirect, render_template, r
 from flask_login import current_user, login_required
 
 from ..main_db import get_user_by_id
-from ..rate_limit import check_login_rate_limit, record_login_attempt
 from ..services.autostack_ai import access, advisor, config, store
 from ..services.autostack_ai import metrics as m
 from ..services.autostack_ai.charts import daily_sales_svg
@@ -28,31 +27,27 @@ def _tid():
 
 
 def _account():
-    """The signed-in shop account (an impersonating administrator has no shop password to confirm)."""
+    """Return the signed-in shop account for reauthentication."""
     return get_user_by_id(int(current_user.id))
 
 
-def _rate_key(kind):
-    return f"ai-{kind}:{current_user.username}"
+autostack_ai_bp.before_request(access.reject_platform_access)
+
+
+@autostack_ai_bp.after_request
+def private_response(response):
+    response.headers["Cache-Control"] = "no-store, private"
+    return response
 
 
 def _gate():
     """None when the page may be shown, otherwise the redirect to the setup or unlock page."""
     tid = _tid()
-    if access.is_impersonating():
-        return None
-    if not access.is_enabled(tid):
+    if not access.has_owner_code(tid):
         return redirect(url_for("autostack_ai.setup"))
-    if not access.is_unlocked(tid):
+    if not access.is_enabled(tid) or not access.is_unlocked(tid):
         return redirect(url_for("autostack_ai.unlock", next=request.full_path if request.method == "GET" else None))
     return None
-
-
-def _ai_state(tid):
-    available, reason = config.ai_available()
-    if access.is_impersonating():
-        return False, "AI requests are not available while an administrator views this shop."
-    return available, reason
 
 
 @autostack_ai_bp.route("/")
@@ -70,11 +65,11 @@ def index():
     except PeriodError as exc:
         flash(str(exc), "warning")
         return redirect(url_for("autostack_ai.index"))
-    ai_on, ai_reason = _ai_state(tid)
+    ai_on, ai_reason = config.ai_available()
     return render_template(
         "autostack_ai.html", o=overview, chart=daily_sales_svg(overview["daily"], overview["daily_compare"]),
         period_kind=kind, ai_on=ai_on, ai_reason=ai_reason, usage=store.usage_summary(tid),
-        impersonating=access.is_impersonating(), minutes_left=access.unlocked_minutes_left(tid),
+        minutes_left=access.unlocked_minutes_left(tid),
         non_stock_codes=", ".join(sorted(parse_non_stock_codes(get_setting(tid, NON_STOCK_SETTING, "")))),
         prices_include_vat=get_setting(tid, m.PRICES_INCLUDE_VAT_SETTING, ""),
         budget_zar=get_setting(tid, store.MONTHLY_BUDGET_SETTING, ""),
@@ -87,17 +82,13 @@ def index():
 @login_required
 def setup():
     tid = _tid()
-    if access.is_impersonating():
-        return redirect(url_for("autostack_ai.index"))
-    if access.is_enabled(tid):
+    if access.has_owner_code(tid):
         return redirect(url_for("autostack_ai.index"))
     if request.method == "POST":
-        check_login_rate_limit(_rate_key("setup"))
+        access.reserve_attempt(tid)
         if not access.check_account_password(request.form.get("password"), _account()):
-            record_login_attempt(_rate_key("setup"), False)
             flash("AutoStack AI was not turned on: the account password is incorrect.", "danger")
             return redirect(url_for("autostack_ai.setup"))
-        record_login_attempt(_rate_key("setup"), True)
         try:
             access.enable(tid, request.form.get("code"), request.form.get("confirm"))
         except access.AccessError as exc:
@@ -112,41 +103,17 @@ def setup():
 @login_required
 def unlock():
     tid = _tid()
-    if not access.is_enabled(tid):
+    if not access.has_owner_code(tid):
         return redirect(url_for("autostack_ai.setup"))
     target = request.values.get("next") or ""
     if not target.startswith("/ai") or target.startswith("//"):
         target = url_for("autostack_ai.index")
     if request.method == "POST":
-        check_login_rate_limit(_rate_key("unlock"))
+        access.reserve_attempt(tid)
         if access.try_unlock(tid, request.form.get("code")):
-            record_login_attempt(_rate_key("unlock"), True)
             return redirect(target, code=303)
-        record_login_attempt(_rate_key("unlock"), False)
         flash("That owner code is not correct.", "danger")
-    return render_template("autostack_ai_gate.html", mode="unlock", next=target)
-
-
-@autostack_ai_bp.route("/reset-code", methods=["POST"])
-@login_required
-def reset_code():
-    """Forgotten owner code: the account password allows setting a new one (other sessions are locked)."""
-    tid = _tid()
-    if access.is_impersonating() or not access.is_enabled(tid):
-        return redirect(url_for("autostack_ai.index"))
-    check_login_rate_limit(_rate_key("settings"))
-    if not access.check_account_password(request.form.get("password"), _account()):
-        record_login_attempt(_rate_key("settings"), False)
-        flash("The owner code was not changed: the account password is incorrect.", "danger")
-        return redirect(url_for("autostack_ai.unlock"))
-    record_login_attempt(_rate_key("settings"), True)
-    try:
-        access.change_code(tid, request.form.get("code"), request.form.get("confirm"))
-    except access.AccessError as exc:
-        flash(str(exc), "danger")
-        return redirect(url_for("autostack_ai.unlock"))
-    flash("New owner code set.", "success")
-    return redirect(url_for("autostack_ai.index"), code=303)
+    return render_template("autostack_ai_gate.html", mode="unlock", next=target, reopening=not access.is_enabled(tid))
 
 
 @autostack_ai_bp.route("/lock", methods=["POST"])
@@ -163,8 +130,6 @@ def settings():
     gate = _gate()
     if gate:
         return gate
-    if access.is_impersonating():
-        abort(403)
     tid = _tid()
     action = request.form.get("action")
     if action == "preferences":
@@ -188,21 +153,19 @@ def settings():
         store.cache_clear(tid)
         flash("AutoStack AI settings saved.", "success")
     elif action in ("change_code", "disable"):
-        check_login_rate_limit(_rate_key("settings"))
+        access.reserve_attempt(tid)
         if not access.check_account_password(request.form.get("password"), _account()):
-            record_login_attempt(_rate_key("settings"), False)
             flash("Not changed: the account password is incorrect.", "danger")
             return redirect(url_for("autostack_ai.index", _anchor="ai-settings"))
-        record_login_attempt(_rate_key("settings"), True)
-        if action == "disable":
-            access.disable(tid)
-            flash("AutoStack AI is off.", "info")
-            return redirect(url_for("dashboard.index"), code=303)
         try:
-            access.change_code(tid, request.form.get("code"), request.form.get("confirm"))
+            access.update_owner_access(tid, request.form.get("current_code"), code=request.form.get("code"),
+                                       confirm=request.form.get("confirm"), disable=action == "disable")
         except access.AccessError as exc:
             flash(str(exc), "danger")
             return redirect(url_for("autostack_ai.index", _anchor="ai-settings"))
+        if action == "disable":
+            flash("AutoStack AI is off. Your existing owner code is required to reopen it.", "info")
+            return redirect(url_for("dashboard.index"), code=303)
         flash("Owner code changed. Other devices must unlock again.", "success")
     else:
         abort(400)
@@ -213,7 +176,7 @@ def settings():
 
 def _json_gate():
     tid = _tid()
-    if not access.is_impersonating() and not (access.is_enabled(tid) and access.is_unlocked(tid)):
+    if not access.can_view(tid):
         return jsonify({"success": False, "error": "AutoStack AI is locked. Reload the page and unlock it."}), 403
     return None
 
@@ -228,10 +191,10 @@ def api_ask():
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return jsonify(success=False, error="Expected a JSON object."), 400
-    ai_on, reason = _ai_state(tid)
+    ai_on, reason = config.ai_available()
     try:
         result = advisor.ask(tid, body.get("question"), body.get("request_key"),
-                             ai_allowed=ai_on and access.can_use_ai(tid), unavailable_reason=reason)
+                             ai_allowed=ai_on, unavailable_reason=reason)
     except advisor.AdvisorError as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
     return jsonify({"success": True, "result": result, "usage": store.usage_summary(tid)})
@@ -247,10 +210,10 @@ def api_explain():
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return jsonify(success=False, error="Expected a JSON object."), 400
-    ai_on, reason = _ai_state(tid)
+    ai_on, reason = config.ai_available()
     try:
         result = advisor.explain(tid, body.get("period"), body.get("request_key"),
-                                 ai_allowed=ai_on and access.can_use_ai(tid), unavailable_reason=reason)
+                                 ai_allowed=ai_on, unavailable_reason=reason)
     except advisor.AdvisorError as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
     return jsonify({"success": True, "result": result, "usage": store.usage_summary(tid)})

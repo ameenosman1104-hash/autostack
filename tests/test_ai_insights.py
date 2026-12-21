@@ -59,21 +59,39 @@ def client(monkeypatch):
     return c
 
 
-def test_stock_insights_endpoint_is_calculated_and_excludes_services(client):
-    data = client.get("/api/ai/stock-insights").get_json()
+@pytest.fixture
+def owner(client):
+    meta = re.search(r'name="csrf-token" content="([^"]+)"', client.get("/").text).group(1)
+    code = "synthetic-owner-code"
+    setup = client.post("/ai/setup", data={"password": PASSWORD, "code": code,
+                                          "confirm": code, "csrf_token": meta})
+    assert setup.status_code == 303
+    return client
+
+
+def test_locked_stock_insights_and_inventory_summary_are_private(client):
+    assert client.get("/api/ai/stock-insights").status_code == 403
+    assert client.get("/api/ai/health").status_code == 403
+    html = client.get("/inventory/").text
+    assert "Stock summary" not in html
+    assert "Test tyre" in html
+
+
+def test_stock_insights_endpoint_is_calculated_and_excludes_services(owner):
+    data = owner.get("/api/ai/stock-insights").get_json()
     assert data["success"] and data["data"]["calculated"] is True
     codes = [i["code"] for i in data["data"]["items"]]
     assert "TY-1" in codes and "SVC-1" not in codes
     assert data["data"]["excluded_non_stock"] == 1
 
 
-def test_health_reveals_no_configuration_details(client):
-    body = client.get("/api/ai/health").get_json()
+def test_health_reveals_no_configuration_details(owner):
+    body = owner.get("/api/ai/health").get_json()
     assert set(body) == {"success", "ai_service_available"}
     assert "sk-" not in json.dumps(body)
 
 
-def test_inventory_page_has_summary_without_ai_fetch(client):
-    html = client.get("/inventory/").get_data(as_text=True)
+def test_inventory_page_has_summary_without_ai_fetch(owner):
+    html = owner.get("/inventory/").get_data(as_text=True)
     assert "Stock summary" in html and "/api/ai/stock-insights" not in html
     assert "0 units below" not in html

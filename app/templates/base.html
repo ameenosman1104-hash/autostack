@@ -430,11 +430,13 @@
         </a>
       </li>
       {% endif %}
+      {% if not current_user.is_admin %}
       <li class="nav-item">
         <a class="nav-link {% if request.endpoint and request.endpoint.startswith('autostack_ai.') %}active{% endif %}" href="{{ url_for('autostack_ai.index') }}">
           <i class="bi bi-stars me-2"></i>AutoStack AI
         </a>
       </li>
+      {% endif %}
       <li class="nav-item">
         <a class="nav-link {% if request.endpoint and 'reports' in request.endpoint %}active{% endif %}" href="{{ url_for('reports.index') }}">
           <i class="bi bi-bar-chart-line me-2"></i>Reports

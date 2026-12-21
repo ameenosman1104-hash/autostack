@@ -129,7 +129,8 @@ def test_inventory_page_summary_is_calculated_and_makes_no_ai_call(monkeypatch):
     tid = _shop()
     mock = mo.MockOpenAI()
     _ai_on(monkeypatch, mock)
-    client, _ = _login()
+    client, meta = _login()
+    assert _setup(client, meta).status_code == 303
     html = client.get("/inventory/").get_data(as_text=True)
     assert "Stock summary" in html and "/api/ai/stock-insights" not in html
     data = client.get("/api/ai/stock-insights").get_json()
@@ -600,8 +601,11 @@ def test_second_browser_needs_the_code_and_code_change_locks_others():
     assert "/ai/unlock" in counter.get("/ai/").headers["Location"]
     counter.post("/ai/unlock", data={"code": CODE, "csrf_token": cmeta})
     assert counter.get("/ai/").status_code == 200
-    owner.post("/ai/settings", data={"action": "change_code", "password": PASSWORD, "code": "new-code-99",
-                                     "confirm": "new-code-99", "csrf_token": meta})
+    change = {"action": "change_code", "current_code": CODE, "code": "new-code-99",
+              "confirm": "new-code-99", "csrf_token": meta}
+    assert owner.post("/ai/settings", data={**change, "password": "wrong"}).status_code == 302
+    assert counter.get("/ai/").status_code == 200
+    assert owner.post("/ai/settings", data={**change, "password": PASSWORD}).status_code == 303
     assert "/ai/unlock" in counter.get("/ai/").headers["Location"]
     assert owner.get("/ai/").status_code == 200
 
@@ -626,7 +630,7 @@ def test_unlock_attempts_are_rate_limited():
     assert 429 in codes
 
 
-def test_admin_impersonation_can_view_but_not_use_ai(monkeypatch):
+def test_platform_admin_and_impersonation_cannot_access_advisor(monkeypatch):
     from app import main_db
     tid = _shop()
     admin_id, err = create_tenant("Platform", "platformadmin", "platformadmin@example.test", PASSWORD)
@@ -640,11 +644,18 @@ def test_admin_impersonation_can_view_but_not_use_ai(monkeypatch):
     mock = mo.MockOpenAI()
     _ai_on(monkeypatch, mock)
     client, _ = _login("platformadmin")
-    with client.session_transaction() as sess:
-        sess["impersonate_id"] = tid
-    assert client.get("/ai/").status_code == 200
-    r = client.post("/ai/api/ask", json={"question": "What should I order?", "request_key": "req-0000040"})
-    assert r.status_code == 200 and r.get_json()["result"]["mode"] == "calculated"
+    for impersonating in (False, True):
+        if impersonating:
+            with client.session_transaction() as sess:
+                sess["impersonate_id"] = tid
+        for path in ("/ai/", "/ai/setup", "/ai/unlock", "/api/ai/stock-insights", "/api/ai/health"):
+            response = client.get(path)
+            assert response.status_code == 403, path
+            assert "no-store" in response.headers["Cache-Control"]
+        for path in ("/ai/api/ask", "/ai/api/explain", "/ai/settings", "/ai/setup", "/ai/unlock"):
+            assert client.post(path, json={"question": "What should I order?", "request_key": "req-0000040"}).status_code == 403
+    assert client.get("/inventory/").status_code == 200
+    assert b"Stock summary" not in client.get("/inventory/").data
     assert mock.requests == []
     assert _q(tid, "SELECT COUNT(*) FROM ai_usage")[0][0] == 0
 
@@ -696,3 +707,85 @@ def test_model_cannot_relabel_a_verified_number_as_revenue():
                             [{"data": {"stock": 100}, "display": []}])
     assert result["answer"] == "Check the sales figures."
     assert result["removed"] == 1
+
+
+def test_shared_password_cannot_rotate_or_reenroll_established_owner_code(monkeypatch):
+    from app.services.autostack_ai import access
+
+    tid = _shop()
+    app = _app()
+    owner, meta = _login(app=app)
+    assert _setup(owner, meta).status_code == 303
+    old_hash = tenant_db.get_setting(tid, access.CODE_SETTING)
+    counter, cmeta = _login(app=app)
+    credentials = {"password": PASSWORD, "code": "replacement-code", "confirm": "replacement-code"}
+    assert counter.post("/ai/reset-code", data=credentials).status_code == 404
+    assert counter.post("/ai/setup", data=credentials).status_code == 302
+    assert counter.post("/ai/settings", data={**credentials, "action": "change_code"}).status_code == 302
+    assert owner.post("/ai/settings", data={**credentials, "action": "change_code"}).status_code == 302
+    assert tenant_db.get_setting(tid, access.CODE_SETTING) == old_hash
+    assert owner.post("/ai/settings", data={"action": "disable", "password": PASSWORD, "current_code": CODE}).status_code == 303
+    assert counter.post("/ai/setup", data={**credentials, "csrf_token": cmeta}).status_code == 302
+    assert tenant_db.get_setting(tid, access.CODE_SETTING) == old_hash
+    assert counter.post("/ai/unlock", data={"code": "replacement-code"}).status_code == 200
+    assert tenant_db.get_setting(tid, access.ENABLED_SETTING) == "0"
+    assert counter.post("/ai/unlock", data={"code": CODE}).status_code == 303
+    assert tenant_db.get_setting(tid, access.CODE_SETTING) != old_hash
+    assert owner.get("/ai/").status_code == 302
+
+
+def test_locked_and_expired_grants_cannot_replay_cached_answers(monkeypatch):
+    from app.services.autostack_ai import access
+
+    tid = _shop()
+    client, meta = _login()
+    assert _setup(client, meta).status_code == 303
+    mock = _order_mock()
+    _ai_on(monkeypatch, mock)
+    payload = {"question": "What should I order?", "request_key": "cached-guard-01"}
+    first = client.post("/ai/api/ask", json=payload)
+    assert first.status_code == 200 and first.json["result"]["mode"] == "ai"
+    original = client.get_cookie("session").value
+    assert client.post("/ai/lock", data={"csrf_token": meta}).status_code == 303
+    client.set_cookie("session", original)
+    assert client.post("/ai/api/ask", json=payload).status_code == 403
+    assert client.get("/api/ai/stock-insights").status_code == 403
+    assert client.post("/ai/unlock", data={"code": CODE, "csrf_token": meta}).status_code == 303
+    with client.session_transaction() as sess:
+        sess[access._key(tid)]["until"] = 0
+        sess.modified = True
+    assert client.post("/ai/api/ask", json=payload).status_code == 403
+    assert len(mock.requests) == 2
+
+
+def test_owner_attempt_limit_survives_new_app_instance():
+    _shop()
+    first, meta = _login()
+    assert _setup(first, meta).status_code == 303
+    first.post("/ai/lock", data={"csrf_token": meta})
+    for _ in range(4):
+        assert first.post("/ai/unlock", data={"code": "bad-owner-code"}).status_code == 200
+    second, _ = _login()
+    assert second.post("/ai/unlock", data={"code": CODE}).status_code == 429
+
+
+def test_luna_uses_advisor_configuration_on_mock_transport(monkeypatch, request_ctx):
+    tid = _shop()
+    mock = _order_mock()
+    _ai_on(monkeypatch, mock)
+    monkeypatch.setenv("AUTOSTACK_AI_MODEL", "gpt-6-luna")
+    result = advisor.ask(tid, "What should I order?", "luna-fixture-1", ai_allowed=True)
+    assert result["mode"] == "ai"
+    assert len(mock.requests) == 2
+    assert all(req["body"]["model"] == "gpt-6-luna" for req in mock.requests)
+
+def test_logout_revokes_old_advisor_cookie():
+    _shop()
+    client, meta = _login()
+    assert _setup(client, meta).status_code == 303
+    cookie = client.get_cookie("session").value
+    assert client.get("/logout").status_code == 302
+    client.set_cookie("session", cookie)
+    response = client.get("/ai/")
+    assert response.status_code == 302
+    assert "/ai/unlock" in response.headers["Location"]

@@ -1,34 +1,27 @@
-"""Who may open AutoStack AI, under the current single-login-per-shop model.
-
-Live AutoStack has one login per shop, often shared with staff at the counter. Sales, debtor balances and
-margins are owner information, so AutoStack AI adds its own gate without changing the login system:
-
-1. Off by default. The owner turns it on in AutoStack AI, confirming the account password.
-2. Owner code. When turning it on, the owner sets a separate code (at least 6 characters), stored only as a
-   salted hash in the shop's settings table. Opening the page needs the code; it then stays unlocked for
-   30 minutes in that browser session. Wrong codes are limited by the existing rate limiter.
-3. Changing the code (account password required) locks every other session: the unlock is bound to the code's
-   hash. A password change already signs other sessions out (account_security.session_is_current).
-4. A platform administrator impersonating a shop may view the calculated figures for support, but cannot make
-   AI requests: the shop is never charged and no shop data goes to the AI provider on an admin's behalf.
-
-When staff roles are released, the "owner" test can use the role instead and the code can become optional.
-"""
+"""Tenant-local owner-code gate for the AutoStack advisor."""
 import hashlib
 import hmac
 import time
+import json
+import secrets
+from contextlib import closing
 
-from flask import current_app, session
+from flask import abort, current_app, session
+from flask_login import user_logged_in, user_logged_out
 from flask_login import current_user
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from ...tenant_db import get_setting, save_setting
+from ...tenant_db import get_conn, get_setting
 
 ENABLED_SETTING = "ai_enabled"
 CODE_SETTING = "ai_owner_code_hash"
 UNLOCK_SECONDS = 30 * 60
 CODE_MIN = 6
 CODE_MAX = 64
+ATTEMPT_WINDOW = 15 * 60
+ATTEMPT_LIMIT = 5
+ATTEMPTS_SETTING = "ai_owner_attempts"
+GRANT_PREFIX = "ai_owner_grant:"
 
 
 class AccessError(ValueError):
@@ -40,28 +33,45 @@ def _key(tid):
 
 
 def _binding(code_hash):
-    secret = (current_app.secret_key or "").encode()
-    return hmac.new(secret, str(code_hash or "").encode(), hashlib.sha256).hexdigest()[:32]
+    secret = current_app.secret_key
+    if isinstance(secret, str):
+        secret = secret.encode()
+    return hmac.new(secret, f"advisor-owner-v2:{code_hash}".encode(), hashlib.sha256).hexdigest()
 
 
-def is_impersonating():
-    return bool(getattr(current_user, "is_admin", False) and session.get("impersonate_id"))
+def platform_access_denied():
+    return bool(current_user.is_authenticated and (getattr(current_user, "is_admin", False)
+                                                   or session.get("impersonate_id")))
+
+
+def reject_platform_access():
+    if platform_access_denied():
+        abort(403)
+
+
+def can_view(tid):
+    return not platform_access_denied() and is_enabled(tid) and is_unlocked(tid)
+
+
+def has_owner_code(tid):
+    return bool(get_setting(tid, CODE_SETTING, ""))
 
 
 def is_enabled(tid):
-    return get_setting(tid, ENABLED_SETTING, "") == "1" and bool(get_setting(tid, CODE_SETTING, ""))
+    return get_setting(tid, ENABLED_SETTING, "") == "1" and has_owner_code(tid)
+
+
+def _matches_session(tid, code_hash):
+    held = session.get(_key(tid))
+    if not (code_hash and isinstance(held, dict) and held.get("until", 0) > time.time()
+            and hmac.compare_digest(str(held.get("binding", "")), _binding(code_hash))):
+        return False
+    grant = held.get("grant")
+    return bool(grant and float(get_setting(tid, GRANT_PREFIX + grant, "0")) > time.time())
 
 
 def is_unlocked(tid):
-    if is_impersonating():
-        return True
-    held = session.get(_key(tid))
-    if not isinstance(held, dict):
-        return False
-    if held.get("until", 0) < time.time():
-        session.pop(_key(tid), None)
-        return False
-    return hmac.compare_digest(str(held.get("binding", "")), _binding(get_setting(tid, CODE_SETTING, "")))
+    return _matches_session(tid, get_setting(tid, CODE_SETTING, ""))
 
 
 def unlocked_minutes_left(tid):
@@ -69,9 +79,24 @@ def unlocked_minutes_left(tid):
     return max(0, int((held.get("until", 0) - time.time()) // 60))
 
 
-def can_use_ai(tid):
-    """AI requests: enabled, unlocked by the owner, and not an impersonating administrator."""
-    return is_enabled(tid) and is_unlocked(tid) and not is_impersonating()
+def reserve_attempt(tid):
+    """Reserve before checking credentials so simultaneous workers also share the limit."""
+    now = time.time()
+    with closing(get_conn(tid)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        attempts = [t for t in json.loads(_read(conn, ATTEMPTS_SETTING) or "[]") if t > now - ATTEMPT_WINDOW]
+        if len(attempts) >= ATTEMPT_LIMIT:
+            abort(429, description="Too many owner verification attempts. Try again in 15 minutes.")
+        _write(conn, ATTEMPTS_SETTING, json.dumps([*attempts, now]))
+
+
+def _read(conn, key):
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row[0] if row else ""
+
+
+def _write(conn, key, value):
+    conn.execute("INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)", (key, value))
 
 
 def _check_code_format(code, confirm):
@@ -87,27 +112,39 @@ def _check_code_format(code, confirm):
 
 def check_account_password(password, account_row):
     password = str(password or "")
-    return bool(password) and len(password) <= 1024 and check_password_hash(account_row["password_hash"], password)
+    return bool(account_row and account_row["password_hash"] and password) and len(password) <= 1024 and check_password_hash(account_row["password_hash"], password)
 
 
 def enable(tid, code, confirm):
-    code = _check_code_format(code, confirm)
-    code_hash = generate_password_hash(code)
-    save_setting(tid, CODE_SETTING, code_hash)
-    save_setting(tid, ENABLED_SETTING, "1")
+    code_hash = generate_password_hash(_check_code_format(code, confirm))
+    with closing(get_conn(tid)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _read(conn, CODE_SETTING):
+            raise AccessError("An owner code already exists. Use it to open AutoStack AI.")
+        _write(conn, CODE_SETTING, code_hash)
+        _write(conn, ENABLED_SETTING, "1")
     _unlock(tid, code_hash)
 
 
-def change_code(tid, code, confirm):
-    code = _check_code_format(code, confirm)
-    code_hash = generate_password_hash(code)
-    save_setting(tid, CODE_SETTING, code_hash)
-    _unlock(tid, code_hash)          # this session stays open; every other session is now locked
-
-
-def disable(tid):
-    save_setting(tid, ENABLED_SETTING, "0")
-    lock(tid)
+def update_owner_access(tid, current_code, *, code=None, confirm=None, disable=False):
+    current_code = str(current_code or "")
+    existing = get_setting(tid, CODE_SETTING, "")
+    if (not _matches_session(tid, existing) or not current_code or len(current_code) > CODE_MAX
+            or not check_password_hash(existing, current_code)):
+        raise AccessError("Enter the current owner code from an unlocked owner session.")
+    replacement = None if disable else generate_password_hash(_check_code_format(code, confirm))
+    with closing(get_conn(tid)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _read(conn, CODE_SETTING) != existing or _read(conn, ENABLED_SETTING) != "1":
+            raise AccessError("Owner access changed. Unlock again before retrying.")
+        if disable:
+            _write(conn, ENABLED_SETTING, "0")
+        else:
+            _write(conn, CODE_SETTING, replacement)
+    if disable:
+        lock(tid)
+    else:
+        _unlock(tid, replacement)
 
 
 def try_unlock(tid, code):
@@ -115,13 +152,40 @@ def try_unlock(tid, code):
     code = str(code or "")
     if not code_hash or not code or len(code) > CODE_MAX or not check_password_hash(code_hash, code):
         return False
+    with closing(get_conn(tid)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _read(conn, CODE_SETTING) != code_hash:
+            return False
+        if _read(conn, ENABLED_SETTING) != "1":
+            # Rotate the hash on reopening so sessions from before disabling cannot regain access.
+            code_hash = generate_password_hash(code)
+            _write(conn, CODE_SETTING, code_hash)
+            _write(conn, ENABLED_SETTING, "1")
     _unlock(tid, code_hash)
     return True
 
 
 def _unlock(tid, code_hash):
-    session[_key(tid)] = {"until": time.time() + UNLOCK_SECONDS, "binding": _binding(code_hash)}
+    lock(tid)
+    grant = secrets.token_urlsafe(24)
+    until = int(time.time()) + UNLOCK_SECONDS
+    with closing(get_conn(tid)) as conn, conn:
+        conn.execute("DELETE FROM settings WHERE key GLOB ? AND CAST(value AS INTEGER) <= ?",
+                     (GRANT_PREFIX + "*", int(time.time())))
+        _write(conn, GRANT_PREFIX + grant, str(until))
+    session[_key(tid)] = {"until": until, "binding": _binding(code_hash), "grant": grant}
 
 
 def lock(tid):
-    session.pop(_key(tid), None)
+    held = session.pop(_key(tid), None)
+    if isinstance(held, dict) and held.get("grant"):
+        with closing(get_conn(tid)) as conn, conn:
+            conn.execute("DELETE FROM settings WHERE key=?", (GRANT_PREFIX + held["grant"],))
+
+
+@user_logged_in.connect
+@user_logged_out.connect
+def clear_owner_session(sender, user):
+    """Shop sign-in and logout delimit advisor grants without changing account authentication."""
+    if user is not None:
+        lock(user.id)

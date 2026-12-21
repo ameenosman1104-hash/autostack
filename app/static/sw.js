@@ -4,6 +4,14 @@
 const STATIC_CACHE = 'autostack-static-v1';
 const DYNAMIC_CACHE = 'autostack-dynamic-v1';
 
+function isPrivateView(path) {
+  return path.startsWith('/suppliers/invoices') ||
+    path === '/ai' || path.startsWith('/ai/') ||
+    path === '/api/ai' || path.startsWith('/api/ai/') ||
+    path === '/inventory' || path === '/inventory/';
+}
+
+
 // Installation: clean up old caches
 self.addEventListener('install', event => {
   console.log('[SW] Installing service worker');
@@ -36,7 +44,7 @@ self.addEventListener('activate', event => {
       for (const name of await caches.keys()) {
         const cache = await caches.open(name);
         for (const request of await cache.keys()) {
-          if (new URL(request.url).pathname.startsWith('/suppliers/invoices')) await cache.delete(request);
+          if (isPrivateView(new URL(request.url).pathname)) await cache.delete(request);
         }
       }
     }).then(() => self.clients.claim())
@@ -48,10 +56,10 @@ self.addEventListener('fetch', event => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // Invoice reviews, search responses and originals must never enter browser caches.
-  if (url.origin === self.location.origin && url.pathname.startsWith('/suppliers/invoices')) {
+  // Sensitive views must not be served from the Cache API, including after logout.
+  if (url.origin === self.location.origin && isPrivateView(url.pathname)) {
     event.respondWith(fetch(request, { cache: 'no-store' }).catch(() =>
-      new Response('Invoice review requires a connection.', { status: 503 })));
+      new Response('This page requires a connection.', { status: 503 })));
     return;
   }
 

@@ -13,6 +13,7 @@ from decimal import Decimal
 
 PRICES_CHECKED = "2026-12-20"
 PRICES_USD_PER_MILLION = {
+    "gpt-6-luna": {"input": Decimal("0.10"), "cached": Decimal("0.01"), "output": Decimal("0.50")},
     "gpt-5.4-nano": {"input": Decimal("0.20"), "cached": Decimal("0.02"), "output": Decimal("1.25")},
     "gpt-5.4-mini": {"input": Decimal("0.75"), "cached": Decimal("0.075"), "output": Decimal("4.50")},
 }

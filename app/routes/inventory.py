@@ -50,6 +50,9 @@ def index():
 def _stock_summary(tid):
     """Calculated stock summary for the top of the page (read-only, no AI call). Never breaks the page."""
     try:
+        from ..services.autostack_ai.access import can_view
+        if not can_view(tid):
+            return None
         from ..services.ai_insights import stock_summary
         from ..services.autostack_ai.readonly import get_readonly_conn
         from ..services.stock_intelligence import StockIntelligenceEngine
