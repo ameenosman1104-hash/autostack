@@ -2,13 +2,14 @@
 
 Flow for a question:
   validate -> (cached tool plan | AI call 1: pick up to 3 tools) -> run the read-only tools -> scrub personal data
-  -> (cached answer for the same facts | AI call 2: structured answer) -> number check -> cache -> show as text.
+  -> (cached answer for the same facts | AI call 2: structured answer) -> number and name check -> cache -> show.
 
 Safeguards:
 - At most two AI calls per question, no retries. Each request is reserved first (store.reserve): repeats are
   never charged twice, one request at a time per shop, daily limits and the monthly budget are enforced.
 - Quantitative statements are removed from model prose. Product identifiers from the tool data can remain.
-  Authoritative figures are displayed separately.
+  Authoritative figures are displayed separately. Product, brand, size and supplier names are checked against the
+  shop's catalogue (grounding.py); product links use the verified catalogue names, never the model's wording.
 - Personal data never leaves: the input is scrubbed of every customer/debtor name, phone and email held in the
   shop's database, and of anything shaped like an email or phone number.
 - When the AI is unavailable, off, over a limit or fails, the owner still gets the calculated figures for the
@@ -22,6 +23,7 @@ from decimal import Decimal, InvalidOperation
 from flask import url_for
 
 from . import config, llm, store
+from .grounding import TYRE_SIZE, Catalogue
 from .privacy import contains_sensitive, scrub, sensitive_terms
 from .tools import PERIODS, TOOLS, ToolContext, ToolError, openai_tool_definitions, route, run_tool
 
@@ -112,7 +114,6 @@ def _verified(text, identifiers):
 
 
 IDENTIFIER_FIELDS = ("product", "item", "code", "supplier", "latest_supplier", "previous_supplier", "debtor")
-TYRE_SIZE = re.compile(r"\b\d{3}/\d{2}\s?Z?R\s?\d{2}(?:\.\d)?\b|\b\d{2}x\d{1,2}(?:\.\d{1,2})?R\d{2}\b", re.IGNORECASE)
 
 
 def _identifiers(results):
@@ -133,15 +134,26 @@ def _identifiers(results):
     return found
 
 
-def verify(parsed, results):
+def verify(parsed, results, catalogue=None):
+    """Keep only statements without figures whose product, brand, size and supplier names match the shop."""
     identifiers = _identifiers(results)
     identifiers = sorted(identifiers, key=len, reverse=True)
     removed = 0
-    sentences = re.split(r"(?<=[.!?])\s+", parsed.answer.strip())
+
+    def checked(text):
+        if not _verified(text, identifiers):
+            return None
+        if catalogue is not None:
+            ok, text = catalogue.check(text)
+            if not ok:
+                return None
+        return text
+
     kept = []
-    for s in sentences:
-        if _verified(s, identifiers):
-            kept.append(s)
+    for s in re.split(r"(?<=[.!?])\s+", parsed.answer.strip()):
+        good = checked(s)
+        if good is not None:
+            kept.append(good)
         elif s:
             removed += 1
 
@@ -149,8 +161,9 @@ def verify(parsed, results):
         nonlocal removed
         out = []
         for item in items[:limit]:
-            if _verified(item, identifiers):
-                out.append(item.strip()[:300])
+            good = checked(item)
+            if good is not None:
+                out.append(good.strip()[:300])
             else:
                 removed += 1
         return out
@@ -213,14 +226,14 @@ def _worst_case(calls):
 
 
 def _ai_result(ctx, parsed, results, cached=False):
-    checked = verify(parsed, results)
+    checked = verify(parsed, results, Catalogue.load(ctx.conn))
     if not checked["answer"] and not checked["key_points"]:
         return _calculated(ctx, results, "The AI answer could not be verified against your figures, so only the "
                                          "calculated figures are shown.")
     notice = None
     if checked["removed"]:
-        notice = (f"{checked['removed']} statement{'s' if checked['removed'] > 1 else ''} removed because "
-                  "quantitative claims are shown in the calculated figures.")
+        notice = (f"{checked['removed']} statement{'s' if checked['removed'] > 1 else ''} removed: figures are shown "
+                  "only in the calculated table, and names must match your products and suppliers.")
     return {"mode": "ai", "answer": checked["answer"], "key_points": checked["key_points"],
             "actions": checked["actions"], "missing_information": checked["missing_information"],
             "figures": _figures(results), "links": _links(ctx, results, parsed.product_codes),

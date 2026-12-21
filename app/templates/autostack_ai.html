@@ -40,7 +40,34 @@
     </div>
   </header>
 
-  <!-- Headline figures (calculated) -->
+  <!-- Ask first in the page order, so owners reach it without scrolling (on wide screens it sits beside
+       the priorities, under the headline figures). -->
+  <div class="ai-top">
+    <div class="ai-top-ask">
+      <section class="ai-card h-100" id="ask" aria-labelledby="askTitle">
+        <div class="ai-card-head"><h5 id="askTitle">Ask AutoStack AI</h5>
+          <span class="ai-tag {{ 'ai-tag-ai' if ai_on else 'ai-tag-off' }}">{{ 'AI explanations on' if ai_on else 'Calculated answers only' }}</span></div>
+        {% if not ai_on %}<p class="ai-muted small mb-2">{{ ai_reason }} You will still get the calculated figures for your question.</p>{% endif %}
+        <form id="askForm" class="ai-ask" autocomplete="off">
+          <input id="askInput" class="form-control" maxlength="300" placeholder="e.g. What should I order this week?" aria-label="Your question">
+          <button class="btn btn-success" id="askBtn" type="submit"><i class="bi bi-send"></i><span class="visually-hidden">Ask</span></button>
+        </form>
+        <div class="ai-examples" aria-label="Example questions">
+          {% for q in ['Which tyre sizes sell best?', 'What should I order?', 'What is not selling?', 'How do sales compare with last month?', 'How much money is outstanding?', 'Which services earn the most?'] %}
+          <button type="button" class="ai-chip" data-q="{{ q }}">{{ q }}</button>
+          {% endfor %}
+        </div>
+        <div class="ai-ask-meta">
+          <button type="button" class="btn btn-sm btn-outline-info text-nowrap flex-shrink-0" id="explainBtn" data-period="{{ period_kind if period_kind in ['today','week','month','last_month','last_30','last_90'] else 'month' }}">
+            <i class="bi bi-lightbulb me-1"></i>Explain this period</button>
+          <span class="ai-muted small" id="usageLine">{% if ai_on %}{{ usage.question_limit - usage.questions_today }} questions left today · {{ usage.cost_zar_cents|rand }} of {{ usage.budget_zar_cents|rand }} used this month{% endif %}</span>
+        </div>
+        <div id="answer" class="ai-answer" aria-live="polite" hidden></div>
+      </section>
+    </div>
+
+    <div class="ai-top-kpis">
+    <!-- Headline figures (calculated) -->
   <section class="ai-kpis" aria-label="Performance overview">
     <div class="ai-kpi">
       <div class="ai-kpi-label">Sales</div>
@@ -64,9 +91,9 @@
     </div>
   </section>
 
-  <div class="row g-3">
-    <!-- Priorities -->
-    <div class="col-12 col-xl-7">
+    </div>
+
+    <div class="ai-top-prio">
       <section class="ai-card h-100" aria-labelledby="prioritiesTitle">
         <div class="ai-card-head"><h5 id="prioritiesTitle">What needs your attention</h5><span class="ai-tag ai-tag-calc">Calculated</span></div>
         {% if o.priorities %}
@@ -88,30 +115,6 @@
         {% else %}
         <p class="ai-muted mb-0">Nothing urgent stands out in your records for this period.</p>
         {% endif %}
-      </section>
-    </div>
-
-    <!-- Ask AutoStack AI -->
-    <div class="col-12 col-xl-5">
-      <section class="ai-card h-100" id="ask" aria-labelledby="askTitle">
-        <div class="ai-card-head"><h5 id="askTitle">Ask AutoStack AI</h5>
-          <span class="ai-tag {{ 'ai-tag-ai' if ai_on else 'ai-tag-off' }}">{{ 'AI explanations on' if ai_on else 'Calculated answers only' }}</span></div>
-        {% if not ai_on %}<p class="ai-muted small mb-2">{{ ai_reason }} You will still get the calculated figures for your question.</p>{% endif %}
-        <form id="askForm" class="ai-ask" autocomplete="off">
-          <input id="askInput" class="form-control" maxlength="300" placeholder="e.g. What should I order this week?" aria-label="Your question">
-          <button class="btn btn-success" id="askBtn" type="submit"><i class="bi bi-send"></i><span class="visually-hidden">Ask</span></button>
-        </form>
-        <div class="ai-examples" aria-label="Example questions">
-          {% for q in ['Which tyre sizes sell best?', 'What should I order?', 'What is not selling?', 'How do sales compare with last month?', 'How much money is outstanding?', 'Which services earn the most?'] %}
-          <button type="button" class="ai-chip" data-q="{{ q }}">{{ q }}</button>
-          {% endfor %}
-        </div>
-        <div class="ai-ask-meta">
-          <button type="button" class="btn btn-sm btn-outline-info text-nowrap flex-shrink-0" id="explainBtn" data-period="{{ period_kind if period_kind in ['today','week','month','last_month','last_30','last_90'] else 'month' }}">
-            <i class="bi bi-lightbulb me-1"></i>Explain this period</button>
-          <span class="ai-muted small" id="usageLine">{% if ai_on %}{{ usage.question_limit - usage.questions_today }} questions left today · {{ usage.cost_zar_cents|rand }} of {{ usage.budget_zar_cents|rand }} used this month{% endif %}</span>
-        </div>
-        <div id="answer" class="ai-answer" aria-live="polite" hidden></div>
       </section>
     </div>
   </div>
@@ -325,6 +328,12 @@
   .ai-custom { position:relative; }
   .ai-custom-form { position:absolute; right:0; top:2.1rem; z-index:20; display:flex; gap:.35rem; padding:.5rem; background:var(--ai-card);
                     border:1px solid var(--ai-line); border-radius:8px; width:max-content; }
+  .ai-top { display:grid; gap:1rem; grid-template-columns:minmax(0,1fr); grid-template-areas:"ask" "kpis" "prio"; }
+  .ai-top-ask { grid-area:ask; } .ai-top-kpis { grid-area:kpis; } .ai-top-prio { grid-area:prio; }
+  .ai-top .ai-kpis { margin-bottom:0; }
+  @media (min-width: 1200px) {
+    .ai-top { grid-template-columns:minmax(0,7fr) minmax(0,5fr); grid-template-areas:"kpis kpis" "prio ask"; }
+  }
   .ai-kpis { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap:.75rem; margin-bottom:1rem; }
   .ai-kpi, .ai-card { background: var(--ai-card); border:1px solid var(--ai-line); border-radius:12px; }
   .ai-kpi { padding:.8rem 1rem; }

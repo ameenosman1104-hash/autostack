@@ -411,7 +411,7 @@ def test_ask_request_shape_privacy_and_usage(monkeypatch, request_ctx):
     for req in mock.requests:
         body = req["body"]
         assert req["url"].endswith("/v1/responses")
-        assert body["model"] == "gpt-5.4-nano" and body["store"] is False and body["reasoning"] == {"effort": "none"}
+        assert body["model"] == "gpt-6-luna" and body["store"] is False and body["reasoning"] == {"effort": "none"}
         for forbidden in ("messages", "max_tokens", "temperature", "top_p"):
             assert forbidden not in body
         assert body["safety_identifier"] != str(tid) and len(body["safety_identifier"]) >= 16
@@ -803,3 +803,55 @@ def test_verifier_allows_identifiers_from_any_tool_list_but_no_figures():
     assert "205/55R16 sells best." in checked["answer"] and "PI-2254517" in checked["answer"]
     assert "12" not in checked["answer"] and checked["key_points"] == ["225/45R17 is not selling"]
     assert checked["removed"] == 2
+
+
+def test_grounding_removes_invented_names_and_sizes_but_keeps_ordinary_advice():
+    from app.services.autostack_ai.grounding import Catalogue
+    cat = Catalogue(["Roadstone Eurovis 195/50R15", "Bridgestone Turanza T005 195/65R15", "Pirelli P Zero 225/45R17",
+                     "Tyre Wholesale SA"], ["Roadstone", "Bridgestone", "Pirelli"], ["195/50R15", "195/65R15"])
+    assert cat.check("Roadstone Eurostone 195/50R15 is below last cost")[0] is False      # invented model name
+    assert cat.check("Order more 185/60R14 tyres")[0] is False                            # size the shop never held
+    assert cat.check("Reorder the Bridgestine Turanza T005 first") == (True, "Reorder the Bridgestone Turanza T005 first")
+    for text in ("Raise the Roadstone Eurovis 195/50R15 price above its last cost in Stock Management.",
+                 "Follow up the oldest debts in Debtors and send payment reminders.",
+                 "Pirelli tyres are selling slowly; budgets and orders should wait.",
+                 "Directly ask Tyre Wholesale SA for a better price."):
+        assert cat.check(text) == (True, text)
+
+
+def test_ask_removes_a_misnamed_product_and_links_use_catalogue_names(monkeypatch, request_ctx):
+    tid = _shop()
+    mock = mo.MockOpenAI([mo.function_calls([("margin_estimate", {"period": "month"})]),
+                          mo.structured_answer(_answer(
+                              answer="The Roadstone Eurostone 195/50R15 sells below cost. Raise its selling price in "
+                                     "Stock Management.",
+                              key_points=["Roadstone Eurostone priced below cost", "Roadstone Eurovis 195/50R15 sells below cost"],
+                              product_codes=["RS-1955015"]))])
+    _ai_on(monkeypatch, mock)
+    result = advisor.ask(tid, "How can I increase my profit?", "req-ground01", ai_allowed=True)
+    assert result["mode"] == "ai" and "Eurostone" not in json.dumps(result)
+    assert result["answer"] == "Raise its selling price in Stock Management."
+    assert result["key_points"] == ["Roadstone Eurovis 195/50R15 sells below cost"]
+    assert {"label": "Roadstone Eurovis 195/50R15"}.items() <= result["links"][0].items()
+    assert "names must match" in result["notice"]
+
+
+def test_explain_every_period_fits_the_input_cap_and_sends_no_personal_data(monkeypatch, request_ctx):
+    tid = _shop()
+    periods = ["today", "week", "month", "last_month", "last_30", "last_90"]
+    mock = mo.MockOpenAI([mo.structured_answer(_answer(answer="Sales are up on the same days of last month."))
+                          for _ in periods])
+    _ai_on(monkeypatch, mock)
+    for n, period in enumerate(periods):
+        result = advisor.explain(tid, period, f"exp-period-{n:02d}", ai_allowed=True)
+        assert result["mode"] == "ai", (period, result.get("notice"))
+        assert {f["tool"] for f in result["figures"]} == {name for name, _ in advisor.EXPLAIN_TOOLS}
+    assert len(mock.requests) == len(periods)
+    for req in mock.requests:
+        body = req["body"]
+        assert body["model"] == "gpt-6-luna" and body["reasoning"] == {"effort": "none"} and "tools" not in body
+        size = config.estimate_tokens(json.dumps(body["input"], ensure_ascii=False))
+        assert size < config.max_input_tokens() * 0.75, size
+    payload = json.dumps([r["body"] for r in mock.requests]).lower()
+    for value in fx.PII["names"] + fx.PII["phones"] + fx.PII["emails"] + fx.PII["registrations"]:
+        assert value.lower() not in payload, value

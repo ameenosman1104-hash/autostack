@@ -4,21 +4,25 @@ The model is set by AUTOSTACK_AI_MODEL, separate from OPENAI_MODEL / AUTOSTACK_I
 never affects the supplier invoice scanner. Only models with a verified price below can be used: an unknown
 model switches the AI layer off (the calculated pages keep working) rather than spending at an unknown rate.
 
-Prices are USD per 1M tokens, from OpenAI's official model pages, checked 2026-12-20:
-  gpt-5.4-nano  input 0.20, cached input 0.02, output 1.25
+The default, gpt-6-luna with reasoning effort "none", was approved after the controlled quality test of
+2026-12-21 (best accuracy, lowest cost). Prices are USD per 1M tokens, from OpenAI's official model pages,
+checked 2026-12-21:
+  gpt-6-luna    input 0.10, cached input 0.01, output 0.50
+  gpt-5.4-nano  input 0.20, cached input 0.02, output 1.25 (deprecated by OpenAI)
   gpt-5.4-mini  input 0.75, cached input 0.075, output 4.50
 """
 import os
 from decimal import Decimal
 
-PRICES_CHECKED = "2026-12-20"
+PRICES_CHECKED = "2026-12-21"
 PRICES_USD_PER_MILLION = {
     "gpt-6-luna": {"input": Decimal("0.10"), "cached": Decimal("0.01"), "output": Decimal("0.50")},
     "gpt-5.4-nano": {"input": Decimal("0.20"), "cached": Decimal("0.02"), "output": Decimal("1.25")},
     "gpt-5.4-mini": {"input": Decimal("0.75"), "cached": Decimal("0.075"), "output": Decimal("4.50")},
 }
-DEFAULT_MODEL = "gpt-5.4-nano"
-PROMPT_VERSION = "autostack-ai-v5"
+DEFAULT_MODEL = "gpt-6-luna"
+REASONING_EFFORT = "none"
+PROMPT_VERSION = "autostack-ai-v6"
 
 QUESTION_MAX_CHARS = 300
 REQUEST_TIMEOUT_SECONDS = 20

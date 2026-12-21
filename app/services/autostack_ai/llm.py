@@ -4,7 +4,7 @@ The request shape was checked offline against the installed SDK (openai 3.19.2) 
   responses.create(model, instructions, input, tools, tool_choice, parallel_tool_calls, max_output_tokens,
                    reasoning={"effort": "none"}, store=False, prompt_cache_key, safety_identifier)
   responses.parse(... text_format=<Pydantic model> ...)  -> text.format json_schema, strict
-No temperature is sent (not documented for gpt-5.4-nano). No automatic retries: a failed call is never repeated
+No temperature is sent (not supported with reasoning models such as gpt-6-luna). No automatic retries: a failed call is never repeated
 behind the owner's back, so it can never be charged twice.
 """
 import hashlib
@@ -58,7 +58,7 @@ def safety_identifier(tenant_id):
 
 
 def _common(tenant_id, max_output_tokens):
-    return {"model": config.model(), "max_output_tokens": max_output_tokens, "reasoning": {"effort": "none"},
+    return {"model": config.model(), "max_output_tokens": max_output_tokens, "reasoning": {"effort": config.REASONING_EFFORT},
             "store": False, "prompt_cache_key": config.PROMPT_VERSION,
             "safety_identifier": safety_identifier(tenant_id)}
 

@@ -276,7 +276,9 @@ def test_review_text_cannot_inject_script(client,invoice):
 
 def test_private_invoice_paths_bypass_service_worker_cache():
     script=(Path(__file__).parents[1]/"app/static/sw.js").read_text()
-    assert script.index("url.pathname.startsWith('/suppliers/invoices')")<script.index("// Only handle GET requests")
+    # Invoice paths are one of the private views (shared with AutoStack AI) that bypass the cache before GET handling.
+    assert "path.startsWith('/suppliers/invoices')" in script[script.index("function isPrivateView"):]
+    assert script.index("isPrivateView(url.pathname)")<script.index("// Only handle GET requests")
     assert "cache: 'no-store'" in script
 
 
