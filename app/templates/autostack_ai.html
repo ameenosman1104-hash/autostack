@@ -36,7 +36,7 @@
       {% if not impersonating %}
       <form method="POST" action="{{ url_for('autostack_ai.lock') }}" class="d-inline">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button class="btn btn-sm btn-outline-secondary" title="Unlocked for {{ minutes_left }} more minutes"><i class="bi bi-lock me-1"></i>Lock</button>
+        <button class="btn btn-sm btn-outline-secondary ai-lock" title="Unlocked for {{ minutes_left }} more minutes"><i class="bi bi-lock me-1"></i>Lock</button>
       </form>
       {% endif %}
     </div>
@@ -113,7 +113,7 @@
           {% endfor %}
         </div>
         <div class="d-flex gap-2 align-items-center mt-2">
-          <button type="button" class="btn btn-sm btn-outline-info" id="explainBtn" data-period="{{ period_kind if period_kind in ['today','week','month','last_month','last_90'] else 'month' }}">
+          <button type="button" class="btn btn-sm btn-outline-info text-nowrap flex-shrink-0" id="explainBtn" data-period="{{ period_kind if period_kind in ['today','week','month','last_month','last_30','last_90'] else 'month' }}">
             <i class="bi bi-lightbulb me-1"></i>Explain this period</button>
           <span class="ai-muted small" id="usageLine">{% if ai_on %}{{ usage.question_limit - usage.questions_today }} questions left today · {{ usage.cost_zar_cents|rand }} of {{ usage.budget_zar_cents|rand }} used this month{% endif %}</span>
         </div>
@@ -319,12 +319,16 @@
   .ai-muted { color: var(--ai-muted) !important; }
   .ai-head { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.75rem; align-items:flex-end; margin-bottom:1rem; }
   .ai-head h4 { color: var(--accent-primary); font-weight: 700; }
+  .ai-head-actions .ai-lock { display:inline-flex; align-items:center; padding:.35rem .65rem !important; white-space:nowrap; }
   .ai-head-actions { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
   .ai-periods { display:flex; flex-wrap:wrap; gap:.25rem; align-items:center; }
   .ai-pill { display:inline-block; padding:.25rem .7rem; border-radius:999px; border:1px solid var(--ai-line); color:var(--text-secondary);
              text-decoration:none; font-size:.82rem; cursor:pointer; list-style:none; }
   .ai-pill::-webkit-details-marker { display:none; }
-  .ai-pill.active, .ai-pill:hover { background: var(--accent-primary); color: var(--bg-primary); border-color: var(--accent-primary); }
+  /* theme-overrides.css colours every link with !important, so the pills must too */
+  a.ai-pill, summary.ai-pill { color: var(--text-secondary) !important; text-decoration: none !important; }
+  a.ai-pill:hover, summary.ai-pill:hover { color: var(--text-primary) !important; border-color: var(--accent-primary); }
+  a.ai-pill.active, summary.ai-pill.active { background: var(--accent-primary); color: #06140b !important; border-color: var(--accent-primary); font-weight: 600; }
   .ai-custom { position:relative; }
   .ai-custom-form { position:absolute; right:0; top:2.1rem; z-index:20; display:flex; gap:.35rem; padding:.5rem; background:var(--ai-card);
                     border:1px solid var(--ai-line); border-radius:8px; width:max-content; }

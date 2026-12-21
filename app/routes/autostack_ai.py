@@ -225,7 +225,9 @@ def api_ask():
     if blocked:
         return blocked
     tid = _tid()
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(success=False, error="Expected a JSON object."), 400
     ai_on, reason = _ai_state(tid)
     try:
         result = advisor.ask(tid, body.get("question"), body.get("request_key"),
@@ -242,7 +244,9 @@ def api_explain():
     if blocked:
         return blocked
     tid = _tid()
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(success=False, error="Expected a JSON object."), 400
     ai_on, reason = _ai_state(tid)
     try:
         result = advisor.explain(tid, body.get("period"), body.get("request_key"),

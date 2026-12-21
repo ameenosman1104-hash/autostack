@@ -92,8 +92,9 @@ def priorities(o):
     if sellers_out:
         found.append({"kind": "stock", "severity": "high",
                       "title": f"{len(sellers_out)} selling product{'s are' if len(sellers_out) > 1 else ' is'} out of stock",
-                      "detail": f"{_names(sellers_out)}. " + "; ".join(
-                          f"{_product_label(a)} sold {m.qty(a['sold_30d'])} in 30 days" for a in sellers_out[:2]) + ".",
+                      "detail": "; ".join(f"{_product_label(a)} sold {m.qty(a['sold_30d'])} in the last 30 days"
+                                          for a in sellers_out[:3])
+                                + (f", and {len(sellers_out) - 3} more" if len(sellers_out) > 3 else "") + ".",
                       "action": {"label": "Review purchase order", "endpoint": "po.index"}})
 
     if purchasing["count"]:

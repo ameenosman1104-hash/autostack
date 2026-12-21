@@ -51,7 +51,7 @@ class ToolContext:
 
 
 def _label(item):
-    name = clean_text(item.get("name"))
+    name = clean_text(item.get("name") or item.get("label"))
     missing = [clean_text(b, 40) for b in (item.get("brand"), item.get("size"), item.get("pattern"))
                if b and str(b).lower() not in name.lower()]
     return f"{name} ({' '.join(missing)})" if missing else name
@@ -252,9 +252,11 @@ def margin_estimate(ctx, period):
                                         "last_cost": _r(r["cost_cents"]), "margin_pct": r["margin_pct"]} for r in g["below_cost"][:5]],
             "low_margin_sellers": [{"product": _label(r), "margin_pct": r["margin_pct"], "sold_last_90_days": r["sold_90d"]}
                                    for r in g["low_margin"][:5]]}
-    display = [("Estimated gross profit on products (estimate)",
-                f"{data['estimated_gross_profit_on_products']} ({data['estimated_margin_pct']}% margin, "
-                f"covers {g['revenue_coverage_pct']}% of product revenue)")]
+    margin_line = "Insufficient sales or purchase cost data to estimate a margin."
+    if data["estimated_margin_pct"] is not None and g["revenue_coverage_pct"] is not None:
+        margin_line = (f"{data['estimated_gross_profit_on_products']} ({data['estimated_margin_pct']}% margin, "
+                       f"covers {g['revenue_coverage_pct']}% of product revenue)")
+    display = [("Estimated gross profit on products (estimate)", margin_line)]
     display += [(r["product"], f"Sells {r['selling_price']}, last cost {r['last_cost']}") for r in data["priced_below_last_cost"]]
     return data, display, g["limitations"]
 
@@ -353,8 +355,8 @@ _ROUTES = [
     (("size",), [("top_sellers", {"by": "size", "period": "last_90", "limit": 8})]),
     (("brand",), [("top_sellers", {"by": "brand", "period": "last_90", "limit": 8})]),
     (("best", "top", "selling", "popular", "fast"), [("top_sellers", {"by": "product", "period": "last_30", "limit": 8})]),
-    (("margin", "profit", "price", "below cost"), [("margin_estimate", {"period": "month"})]),
     (("supplier", "cost price", "increase"), [("supplier_prices", {})]),
+    (("margin", "profit", "below cost"), [("margin_estimate", {"period": "month"})]),
     (("out of stock", "low stock", "reorder", "running out", "shortage"), [("stock_alerts", {"limit": 8})]),
     (("sales", "turnover", "revenue", "month", "week", "today", "compare", "last month"),
      [("sales_summary", {"period": "month"})]),

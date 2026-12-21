@@ -33,7 +33,7 @@ _CACHE = {}
 def frozen(monkeypatch):
     monkeypatch.setattr(shop_time, "utc_now", lambda: NOW)
     monkeypatch.setattr(llm, "client_factory", None, raising=False)
-    for name in ("OPENAI_API_KEY", "AUTOSTACK_AI_MODEL", "AUTOSTACK_AI_DISABLED", "AUTOSTACK_AI_MONTHLY_BUDGET_ZAR",
+    for name in ("OPENAI_API_KEY", "AUTOSTACK_AI_PROVIDER_ENABLED", "AUTOSTACK_AI_MODEL", "AUTOSTACK_AI_DISABLED", "AUTOSTACK_AI_MONTHLY_BUDGET_ZAR",
                  "AUTOSTACK_AI_DAILY_QUESTIONS", "AUTOSTACK_AI_DAILY_EXPLAINS"):
         monkeypatch.delenv(name, raising=False)
     init_main_db()
@@ -63,6 +63,7 @@ def _empty_shop(name="Empty Tyres", username="empty"):
 
 
 def _ai_on(monkeypatch, mock):
+    monkeypatch.setenv("AUTOSTACK_AI_PROVIDER_ENABLED", "1")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
     monkeypatch.setattr(llm, "client_factory", mock.factory)
 
@@ -368,6 +369,7 @@ def test_shop_budget_cannot_exceed_platform_cap(monkeypatch):
 def test_costs_and_unknown_model(monkeypatch):
     assert config.cost_micro_usd("gpt-5.4-nano", 1_000_000, 0, 0) == 200_000
     assert config.cost_micro_usd("gpt-5.4-nano", 1_000_000, 1_000_000, 1_000_000) == 20_000 + 1_250_000
+    monkeypatch.setenv("AUTOSTACK_AI_PROVIDER_ENABLED", "1")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
     monkeypatch.setenv("AUTOSTACK_AI_MODEL", "gpt-unknown")
     assert config.ai_available()[0] is False
@@ -682,3 +684,15 @@ def test_empty_shop_page_renders_with_limits_explained():
     _setup(client, meta)
     html = client.get("/ai/").get_data(as_text=True)
     assert "No completed sales recorded yet" in html
+
+
+def test_provider_requires_explicit_activation(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    assert not config.ai_available()[0]
+
+
+def test_model_cannot_relabel_a_verified_number_as_revenue():
+    result = advisor.verify(llm.Answer(**_answer(answer="Your revenue was R 100.00. Check the sales figures.")),
+                            [{"data": {"stock": 100}, "display": []}])
+    assert result["answer"] == "Check the sales figures."
+    assert result["removed"] == 1

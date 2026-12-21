@@ -17,7 +17,7 @@ PRICES_USD_PER_MILLION = {
     "gpt-5.4-mini": {"input": Decimal("0.75"), "cached": Decimal("0.075"), "output": Decimal("4.50")},
 }
 DEFAULT_MODEL = "gpt-5.4-nano"
-PROMPT_VERSION = "autostack-ai-v1"
+PROMPT_VERSION = "autostack-ai-v2"
 
 QUESTION_MAX_CHARS = 300
 REQUEST_TIMEOUT_SECONDS = 20
@@ -36,6 +36,8 @@ def _env_decimal(name, default, low, high):
     try:
         value = Decimal(str(os.environ.get(name, default)))
     except Exception:
+        value = Decimal(str(default))
+    if not value.is_finite():
         value = Decimal(str(default))
     return max(Decimal(str(low)), min(Decimal(str(high)), value))
 
@@ -61,6 +63,8 @@ def ai_available():
     """(available, reason). Calculated pages work either way."""
     if platform_disabled():
         return False, "AI explanations are switched off for AutoStack."
+    if os.environ.get("AUTOSTACK_AI_PROVIDER_ENABLED", "").strip() != "1":
+        return False, "Live AI explanations require explicit activation. Calculated answers are available."
     if not api_key():
         return False, "AI explanations are not configured."
     if prices() is None:
