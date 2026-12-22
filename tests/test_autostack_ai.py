@@ -630,34 +630,143 @@ def test_unlock_attempts_are_rate_limited():
     assert 429 in codes
 
 
-def test_platform_admin_and_impersonation_cannot_access_advisor(monkeypatch):
-    from app import main_db
-    tid = _shop()
-    admin_id, err = create_tenant("Platform", "platformadmin", "platformadmin@example.test", PASSWORD)
-    assert not err
-    conn = main_db.get_main_conn() if hasattr(main_db, "get_main_conn") else sqlite3.connect(main_db.MAIN_DB)
-    try:
-        conn.execute("UPDATE tenants SET is_admin=1 WHERE id=?", (admin_id,))
-        conn.commit()
-    finally:
-        conn.close()
+AI_GET = ("/ai/", "/ai/setup", "/ai/unlock", "/api/ai/stock-insights", "/api/ai/health")
+AI_POST = ("/ai/api/ask", "/ai/api/explain", "/ai/settings", "/ai/setup", "/ai/unlock", "/ai/lock")
+SIDEBAR = 'href="/ai/"'
+
+
+def _admin_shop(name="Admin Tyres", username="shopadmin"):
+    """A platform admin whose own account also holds a shop, like the live site."""
+    from app.main_db import update_tenant
+    tid = _shop(name, username)
+    update_tenant(tid, is_admin=1)
+    return tid
+
+
+def _assert_all_ai_blocked(client, meta, **extra):
+    for path in AI_GET:
+        response = client.get(path, query_string=extra)
+        assert response.status_code == 403, path
+        assert "no-store" in response.headers["Cache-Control"]
+    for path in AI_POST:
+        assert client.post(path, json={"question": "What should I order?", "period": "month",
+                                       "request_key": "req-0000040", **extra}).status_code == 403, path
+        assert client.post(path, data={"password": PASSWORD, "code": CODE, "confirm": CODE, "current_code": CODE,
+                                       "action": "disable", "csrf_token": meta, **extra}).status_code == 403, path
+
+
+def test_platform_admin_enrolls_and_uses_own_shop_with_provider_disabled(monkeypatch):
+    tid = _admin_shop()
     mock = mo.MockOpenAI()
-    _ai_on(monkeypatch, mock)
-    client, _ = _login("platformadmin")
-    for impersonating in (False, True):
-        if impersonating:
-            with client.session_transaction() as sess:
-                sess["impersonate_id"] = tid
-        for path in ("/ai/", "/ai/setup", "/ai/unlock", "/api/ai/stock-insights", "/api/ai/health"):
-            response = client.get(path)
-            assert response.status_code == 403, path
-            assert "no-store" in response.headers["Cache-Control"]
-        for path in ("/ai/api/ask", "/ai/api/explain", "/ai/settings", "/ai/setup", "/ai/unlock"):
-            assert client.post(path, json={"question": "What should I order?", "request_key": "req-0000040"}).status_code == 403
-    assert client.get("/inventory/").status_code == 200
-    assert b"Stock summary" not in client.get("/inventory/").data
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")      # as live: a key exists, the advisor is not activated
+    monkeypatch.setattr(llm, "client_factory", mock.factory)
+    client, meta = _login("shopadmin")
+    page = client.get("/inventory/").get_data(as_text=True)
+    assert SIDEBAR in page and "Stock summary" not in page        # link shown; insights wait for the owner code
+    assert client.get("/ai/").headers["Location"].endswith("/ai/setup")
+    assert client.get("/ai/setup").status_code == 200
+    for path in ("/ai/api/ask", "/ai/api/explain"):
+        assert client.post(path, json={"question": "Sales?", "request_key": "req-0000050"}).status_code == 403
+    assert client.get("/api/ai/stock-insights").status_code == 403
+
+    client.post("/ai/setup", data={"password": "wrong", "code": CODE, "confirm": CODE, "csrf_token": meta})
+    assert not tenant_db.get_setting(tid, "ai_owner_code_hash", "")
+    assert _setup(client, meta).status_code == 303
+    dashboard = client.get("/ai/")
+    assert dashboard.status_code == 200 and b"Ask AutoStack AI" in dashboard.data
+    assert "Stock summary" in client.get("/inventory/").get_data(as_text=True)
+    assert client.get("/api/ai/stock-insights").status_code == 200
+    asked = client.post("/ai/api/ask", json={"question": "What should I order?", "request_key": "req-0000051"})
+    assert asked.status_code == 200 and asked.get_json()["result"]["mode"] == "calculated"
+
+    client.post("/ai/lock", data={"csrf_token": meta})
+    assert "/ai/unlock" in client.get("/ai/").headers["Location"]
+    assert "Stock summary" not in client.get("/inventory/").get_data(as_text=True)
+    assert client.get("/api/ai/stock-insights").status_code == 403
     assert mock.requests == []
-    assert _q(tid, "SELECT COUNT(*) FROM ai_usage")[0][0] == 0
+
+
+def test_platform_admin_owner_code_attempts_are_limited():
+    _admin_shop()
+    client, meta = _login("shopadmin")
+    _setup(client, meta)
+    client.post("/ai/lock", data={"csrf_token": meta})
+    codes = [client.post("/ai/unlock", data={"code": f"wrong-{i}", "csrf_token": meta}).status_code for i in range(6)]
+    assert codes[-1] == 429
+    assert client.post("/ai/unlock", data={"code": CODE, "csrf_token": meta}).status_code == 429
+
+
+def test_impersonating_admin_is_blocked_from_every_ai_path_and_cached_answers(monkeypatch):
+    victim = _shop()
+    own = _admin_shop()
+    app = _app()
+    mock = _order_mock()
+    _ai_on(monkeypatch, mock)
+    payload = {"question": "What should I order?", "request_key": "victim-cache-01"}
+    owner, ometa = _login(app=app)
+    _setup(owner, ometa)
+    assert owner.post("/ai/api/ask", json=payload).get_json()["result"]["mode"] == "ai"
+    calls, usage = len(mock.requests), _q(victim, "SELECT COUNT(*) FROM ai_usage")[0][0]
+    before = _q(victim, "SELECT key, value FROM settings WHERE key LIKE 'ai_%' ORDER BY key")
+
+    admin, meta = _login("shopadmin", app=app)
+    _setup(admin, meta)                                            # unlocked for its own shop
+    for target in (victim, own):                                   # viewing as itself is still an impersonated session
+        assert admin.get(f"/admin/impersonate/{target}").status_code == 302
+        _assert_all_ai_blocked(admin, meta)
+        assert admin.post("/ai/api/ask", json=payload).status_code == 403
+        page = admin.get("/inventory/").get_data(as_text=True)
+        assert SIDEBAR not in page and "Stock summary" not in page
+
+    # A copy of the victim's own unlocked grant inside the admin's session does not help either.
+    admin.get(f"/admin/impersonate/{victim}")
+    with owner.session_transaction() as sess:
+        grant = dict(sess[f"ai_unlock_{victim}"])
+    with admin.session_transaction() as sess:
+        sess[f"ai_unlock_{victim}"] = grant
+    _assert_all_ai_blocked(admin, meta)
+
+    assert len(mock.requests) == calls
+    assert _q(victim, "SELECT COUNT(*) FROM ai_usage")[0][0] == usage
+    assert _q(victim, "SELECT key, value FROM settings WHERE key LIKE 'ai_%' ORDER BY key") == before
+    admin.get("/admin/stop-impersonate")
+    assert admin.get("/ai/").status_code == 200                    # back in its own shop
+
+
+def test_client_supplied_tenant_ids_never_select_another_shop():
+    victim = _empty_shop("Victim Tyres", "victim")
+    _sql(victim, "INSERT INTO products (code, name, category, current_stock, reorder_level) "
+                 "VALUES ('VICTIM-SECRET-1', 'Victim Secret Tyre', 'Tyres', 0, 9)")
+    own = _admin_shop()
+    client, meta = _login("shopadmin")
+    ids = {k: str(victim) for k in ("tenant_id", "tid", "id", "impersonate_id", "shop_id")}
+    headers = {"X-Tenant-Id": str(victim)}
+    assert client.post("/ai/setup", query_string=ids, headers=headers, data={
+        **ids, "password": PASSWORD, "code": CODE, "confirm": CODE, "csrf_token": meta}).status_code == 303
+    assert tenant_db.get_setting(own, "ai_owner_code_hash", "")
+    assert not tenant_db.get_setting(victim, "ai_owner_code_hash", "")
+    bodies = [client.get(p, query_string=ids, headers=headers) for p in ("/ai/", "/api/ai/stock-insights", "/inventory/")]
+    for path in ("/ai/api/ask", "/ai/api/explain"):
+        bodies.append(client.post(path, query_string=ids, headers=headers, json={
+            **ids, "question": "What should I order?", "period": "month", "request_key": "req-0000060"}))
+    for response in bodies:
+        assert response.status_code == 200
+        text = response.get_data(as_text=True)
+        assert "VICTIM-SECRET-1" not in text and "Victim Secret" not in text
+    assert _q(victim, "SELECT COUNT(*) FROM ai_usage")[0][0] == 0
+
+
+def test_ordinary_shop_cannot_impersonate_its_way_into_another_shop():
+    victim = _empty_shop("Victim Tyres", "victim")
+    _shop()
+    client, meta = _login()
+    _setup(client, meta)
+    client.get(f"/admin/impersonate/{victim}")
+    with client.session_transaction() as sess:
+        assert "impersonate_id" not in sess
+        sess["impersonate_id"] = victim                            # even a planted value only locks the advisor
+    _assert_all_ai_blocked(client, meta)
+    assert not tenant_db.get_setting(victim, "ai_owner_code_hash", "")
 
 
 def test_page_load_makes_no_ai_call_and_shows_no_customer_contacts(monkeypatch):

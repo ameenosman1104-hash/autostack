@@ -430,7 +430,7 @@
         </a>
       </li>
       {% endif %}
-      {% if not current_user.is_admin %}
+      {% if session.get('impersonate_id') is none %}
       <li class="nav-item">
         <a class="nav-link {% if request.endpoint and request.endpoint.startswith('autostack_ai.') %}active{% endif %}" href="{{ url_for('autostack_ai.index') }}">
           <i class="bi bi-stars me-2"></i>AutoStack AI

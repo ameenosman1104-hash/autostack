@@ -40,8 +40,14 @@ def _binding(code_hash):
 
 
 def platform_access_denied():
-    return bool(current_user.is_authenticated and (getattr(current_user, "is_admin", False)
-                                                   or session.get("impersonate_id")))
+    """True unless the signed-in account is working in its own shop.
+
+    Platform admins may use the advisor for their own shop, never while viewing as another one. Both sides come from
+    the server's account record and signed session; nothing the browser sends as a tenant id is considered.
+    """
+    if not current_user.is_authenticated:
+        return False
+    return session.get("impersonate_id") is not None or str(current_user.tenant_id) != str(current_user.id)
 
 
 def reject_platform_access():
