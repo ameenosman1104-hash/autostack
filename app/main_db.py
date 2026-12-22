@@ -1,5 +1,5 @@
 """Central database — users and tenants."""
-import logging, os, sqlite3
+import logging, os, re, sqlite3
 from werkzeug.security import generate_password_hash
 
 # Use file-based database for persistence
@@ -59,38 +59,103 @@ def init_main_db():
                 FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
             );
         """)
-        _reserve_existing_shop_ids(conn)
         # An administrator is never created here: only manage_admin.py, run on the server, can do that.
         if not conn.execute("SELECT 1 FROM tenants WHERE is_admin=1 AND is_active=1").fetchone():
             logger.warning("No active administrator account. Shops keep working. To create or recover one, run "
                            "manage_admin.py on the server.")
+        if shops_without_account(conn):
+            logger.warning("Shop databases exist that belong to no account. New accounts never open them. If the main "
+                           "database was lost or replaced, restore the right one from a backup.")
         conn.commit()
         conn.close()
     except Exception as e:
-        print(f"Database initialization error: {e}")
-        pass
+        logger.error("Main database not ready. %s", database_problem(e))
 
 
-def shop_file_ids():
-    """Ids of the shop database files present on disk."""
-    folder = os.path.join(os.path.dirname(MAIN_DB), "tenants")
-    names = os.listdir(folder) if os.path.isdir(folder) else []
-    return {int(n[:-3]) for n in names if n.endswith(".db") and n[:-3].isdigit()}
+class AccountStorageError(Exception):
+    """A new account could not be given a shop database that is certainly unused. Nothing was created."""
 
 
-def _reserve_existing_shop_ids(conn):
-    """Never give a new account the id of a shop database already on disk (possible only if this database was lost
-    or replaced), or whoever registered next would open that shop's data."""
-    highest = max(shop_file_ids(), default=0)
-    conn.execute("BEGIN IMMEDIATE")
-    row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name='tenants'").fetchone()
-    if highest > (row[0] if row else 0):
-        if row:
-            conn.execute("UPDATE sqlite_sequence SET seq=? WHERE name='tenants'", (highest,))
+def database_problem(exc):
+    """A safe description of why a database could not be used: no paths, SQL or data."""
+    text = str(exc).lower()
+    if "locked" in text or "busy" in text:
+        return "The database is busy. Try again in a minute."
+    if "malformed" in text or "not a database" in text or "corrupt" in text:
+        return "The database is damaged. Restore it from a backup."
+    if "no such table" in text:
+        return "The database is missing or incomplete. Restore it from a backup, or start AutoStack once on a new installation."
+    return "The database cannot be opened. Check that its folder is available and not read-only."
+
+
+def _data_dir():
+    return os.environ.get("AUTOSTACK_DATA_DIR", os.path.join(os.path.dirname(os.path.dirname(__file__)), "data"))
+
+
+def _used_numbers(folder, pattern):
+    try:
+        return {int(m.group(1)) for m in (re.match(pattern, name) for name in os.listdir(folder)) if m}
+    except FileNotFoundError:
+        return set()
+
+
+def shops_without_account(conn):
+    """Numbers of shop databases holding data that no account in this main database owns."""
+    folder = os.path.join(_data_dir(), "tenants")
+    known = {row[0] for row in conn.execute("SELECT id FROM tenants")}
+    return {n for n in _used_numbers(folder, r"(\d+)\.db$") - known if os.path.getsize(os.path.join(folder, f"{n}.db"))}
+
+
+def insert_account(conn, business_name, username, email, password_hash, is_admin=0):
+    """The only way an account is created. Returns (account number, claimed shop file).
+
+    The caller holds BEGIN IMMEDIATE on the main database, so other workers wait. The number is above every number this
+    database has ever used and every shop database, shop backup and invoice folder on disk. The shop file is then
+    created exclusively: if it already exists, even because of a different main database, the number is not used.
+    Anything that cannot be checked refuses the account. If the caller does not commit: release_shop_file(file).
+    """
+    if not conn.in_transaction:
+        raise AccountStorageError("account numbers need the write lock")
+    try:
+        data, shops = _data_dir(), os.path.join(_data_dir(), "tenants")
+        if not os.path.isdir(shops):
+            if conn.execute("SELECT 1 FROM tenants LIMIT 1").fetchone():
+                raise AccountStorageError("accounts exist but the shop database folder is missing")
+            os.makedirs(shops, exist_ok=True)
+        invoices = os.environ.get("AUTOSTACK_INVOICE_DIR") or os.path.join(data, "invoices")
+        used = (_used_numbers(shops, r"(\d+)\.db") | _used_numbers(os.path.join(shops, ".backups"), r"(\d+)__")
+                | _used_numbers(invoices, r"(\d+)$"))
+        sequence = conn.execute("SELECT seq FROM sqlite_sequence WHERE name='tenants'").fetchone()
+        highest = conn.execute("SELECT COALESCE(MAX(id), 0) FROM tenants").fetchone()[0]
+        number = max(used | {highest, sequence[0] if sequence else 0})
+        for _ in range(50):
+            number += 1
+            shop_file = os.path.join(shops, f"{number}.db")
+            try:
+                os.close(os.open(shop_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+                break
+            except FileExistsError:
+                continue
         else:
-            conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('tenants', ?)", (highest,))
-        logger.warning("Shop databases exist without a matching account. New accounts will not reuse them. If the "
-                       "main database was lost, restore it from a backup.")
+            raise AccountStorageError("no unused shop number could be claimed")
+    except OSError as exc:
+        raise AccountStorageError(f"shop storage could not be checked ({type(exc).__name__})") from exc
+    try:
+        conn.execute("""INSERT INTO tenants (id, business_name, username, email, password_hash, is_admin)
+                        VALUES (?,?,?,?,?,?)""", (number, business_name, username, email, password_hash, is_admin))
+    except Exception:
+        release_shop_file(shop_file)
+        raise
+    return number, shop_file
+
+
+def release_shop_file(shop_file):
+    """Give back a file claimed for an account that was not saved. A file holding any data is never removed."""
+    try:
+        if shop_file and os.path.getsize(shop_file) == 0:
+            os.remove(shop_file)
+    except OSError:
+        pass                          # it stays empty, and its number is simply never used
 
 
 def get_user_by_id(uid):
@@ -116,20 +181,32 @@ def get_all_tenants():
     return [dict(r) for r in rows]
 
 
+ACCOUNT_NOT_CREATED = ("The account could not be created safely, so nothing was saved. "
+                       "Please try again in a few minutes, or contact support.")
+
+
 def create_tenant(business_name, username, email, password):
-    conn = get_conn()
+    """Returns (account number, None), or (None, a message that is safe to show)."""
+    password_hash = generate_password_hash(password)
+    conn = shop_file = None
     try:
-        conn.execute(
-            "INSERT INTO tenants (business_name, username, email, password_hash) VALUES (?,?,?,?)",
-            (business_name, username, email, generate_password_hash(password))
-        )
+        if not os.path.isfile(MAIN_DB):
+            raise AccountStorageError("the main database is missing")
+        conn = get_conn()
+        conn.execute("BEGIN IMMEDIATE")
+        tid, shop_file = insert_account(conn, business_name, username, email, password_hash)
         conn.commit()
-        tid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-        conn.close()
         return tid, None
     except sqlite3.IntegrityError:
-        conn.close()
-        return None, "Username already exists."
+        problem = "Username already exists."
+    except (AccountStorageError, sqlite3.Error) as exc:
+        logger.error("Account not created: %s", exc if isinstance(exc, AccountStorageError) else database_problem(exc))
+        problem = ACCOUNT_NOT_CREATED
+    finally:
+        if conn is not None:
+            conn.close()              # closing without a commit undoes the insert
+    release_shop_file(shop_file)
+    return None, problem
 
 
 def update_tenant(tid, **kwargs):

@@ -22,3 +22,9 @@ If the command warns that shop databases belong to no account, the main database
 `main.db` from a backup instead.
 
 Never type a password on the command line: it would stay in the shell history.
+
+## Restoring the main database
+Stop AutoStack, restore the **whole** data folder from one backup (`main.db`, `tenants`, `.session_key`, `.encryption_key`)
+together with the invoices folder, then start it. New accounts never open existing shop databases, but accounts already
+inside a restored `main.db` open the shop file with their number. So never combine a `main.db` with the shop files of a
+different installation, and remember that an older `main.db` brings back old passwords and accounts deleted since.

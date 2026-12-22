@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from flask import Blueprint, current_app, session, redirect, url_for, flash, render_template, request
 from flask_login import login_user
 from werkzeug.security import check_password_hash, generate_password_hash
-from .main_db import get_conn, get_user_by_id, get_user_by_username
+from .main_db import get_conn, get_user_by_id, get_user_by_username, insert_account, release_shop_file
 
 bp = Blueprint("google_auth", __name__)
 
@@ -152,7 +152,7 @@ def complete():
     if request.method == "POST":
         # Reuse login throttling for password-confirmed linking.
         from .rate_limit import check_login_rate_limit, record_login_attempt
-        conn = None
+        conn = shop_file = None
         try:
             action = request.form.get("action")
             if action == "link":
@@ -179,8 +179,7 @@ def complete():
             if action == "create":
                 if conn.execute("SELECT 1 FROM tenants WHERE LOWER(email)=LOWER(?)",(identity["email"],)).fetchone():
                     raise ValueError("An account already uses this email. Link your existing AutoStack account below.")
-                cur=conn.execute("INSERT INTO tenants(business_name,username,email,password_hash) VALUES(?,?,?,?)",(business,username,identity["email"],generate_password_hash(secrets.token_urlsafe(48))))
-                tid=cur.lastrowid
+                tid, shop_file = insert_account(conn, business, username, identity["email"], generate_password_hash(secrets.token_urlsafe(48)))
                 from .tenant_db import init_tenant_db
                 init_tenant_db(tid)
             else:
@@ -188,6 +187,7 @@ def complete():
                 if not active or not active[0]: raise ValueError("This account is disabled.")
             conn.execute("INSERT INTO google_identities(subject,tenant_id) VALUES(?,?)",(identity["sub"],tid))
             conn.commit()
+            shop_file = None          # saved: the file now belongs to this account
             # Record successful account setup/linking via Google
             if action == "link":
                 record_login_attempt(username, True)
@@ -206,4 +206,5 @@ def complete():
             flash("Account setup could not be completed. Please try again or contact support.", "danger")
         finally:
             if conn: conn.close()
+            release_shop_file(shop_file)
     return render_template("google_complete.html", google_email=identity["email"])

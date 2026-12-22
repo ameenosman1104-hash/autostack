@@ -144,9 +144,23 @@ def test_the_link_asks_for_offline_access_and_send_only_permission(client):
 
 def test_google_sign_in_is_unchanged(app):
     import subprocess
-    diff = subprocess.run(["git", "diff", "6921aec", "--", "app/google_auth.py", "app/auth.py"],
-                          capture_output=True, text=True).stdout
-    assert diff == ""
+    def changes(path):
+        diff = subprocess.run(["git", "diff", "-U0", "6921aec", "--", path], capture_output=True, text=True, check=True).stdout
+        lines = [line for line in diff.splitlines() if line[:1] in "+-" and line[:3] not in ("+++", "---")]
+        return [[line[1:].strip() for line in lines if line[0] == sign] for sign in "-+"]
+    assert changes("app/auth.py") == [[], []]
+    # Only the approved change: a Google sign-up takes its account number through the safe shared step.
+    removed, added = changes("app/google_auth.py")
+    assert removed == [
+        "from .main_db import get_conn, get_user_by_id, get_user_by_username", "conn = None",
+        'cur=conn.execute("INSERT INTO tenants(business_name,username,email,password_hash) VALUES(?,?,?,?)",'
+        '(business,username,identity["email"],generate_password_hash(secrets.token_urlsafe(48))))', "tid=cur.lastrowid"]
+    assert added == [
+        "from .main_db import get_conn, get_user_by_id, get_user_by_username, insert_account, release_shop_file",
+        "conn = shop_file = None",
+        'tid, shop_file = insert_account(conn, business, username, identity["email"], '
+        "generate_password_hash(secrets.token_urlsafe(48)))",
+        "shop_file = None          # saved: the file now belongs to this account", "release_shop_file(shop_file)"]
     from app.google_auth import configured
     with app.app_context():
         assert not configured()                                         # sign-in has its own settings

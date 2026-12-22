@@ -43,6 +43,14 @@ def _database():
 def _connect(path):
     conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True, timeout=15)
     conn.row_factory = sqlite3.Row
+    try:
+        healthy = conn.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok"
+    except sqlite3.Error:
+        conn.close()
+        raise
+    if not healthy:
+        conn.close()
+        raise Refused("The database is damaged. Restore it from a backup.")
     found = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {"tenants", "password_events", "password_reset_tokens"} <= found:
         conn.close()
@@ -77,13 +85,12 @@ def list_admins(conn):
         print("  No administrator exists. Use: manage_admin.py create")
 
 
-def create(conn, path):
+def create(conn):
+    from app.main_db import AccountStorageError, insert_account, release_shop_file, shops_without_account
     from werkzeug.security import generate_password_hash
     if _admins(conn):
         raise Refused("An administrator already exists. Use: manage_admin.py reset USERNAME")
-    known = {r[0] for r in conn.execute("SELECT id FROM tenants")}
-    orphans = {int(p.stem) for p in (path.parent / "tenants").glob("*.db") if p.stem.isdigit()} - known
-    if orphans:
+    if shops_without_account(conn):
         print("WARNING: shop databases exist that belong to no account. The main database may have been lost. If so, stop "
               "and restore it from a backup: a new administrator will NOT be connected to that shop data.")
         if input("Type CREATE to continue anyway: ").strip() != "CREATE":
@@ -98,12 +105,18 @@ def create(conn, path):
         raise Refused("That username belongs to a shop account. Choose another; shop accounts are never promoted.")
     new = _new_password({"username": username, "email": email, "business_name": business})
     new_hash = generate_password_hash(new)
-    with conn:
-        conn.execute("BEGIN IMMEDIATE")
-        if _admins(conn) or conn.execute(taken, (username,)).fetchone():
-            raise Refused("Another account was created at the same time. Check with: manage_admin.py list")
-        conn.execute("INSERT INTO tenants (business_name, username, email, password_hash, is_admin) VALUES (?,?,?,?,1)",
-                     (business, username, email, new_hash))
+    shop_file = None
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if _admins(conn) or conn.execute(taken, (username,)).fetchone():
+                raise Refused("Another account was created at the same time. Check with: manage_admin.py list")
+            _, shop_file = insert_account(conn, business, username, email, new_hash, is_admin=1)
+    except AccountStorageError as exc:
+        raise Refused(f"The account could not be created safely: {exc}.") from None
+    except Exception:
+        release_shop_file(shop_file)
+        raise
     print("Administrator created. Sign in on the website with the new username and password.")
 
 
@@ -147,12 +160,16 @@ def main(argv=None):
         if args.command == "list":
             list_admins(conn)
         elif args.command == "create":
-            create(conn, path)
+            create(conn)
         else:
             reset(conn, args.username)
         return 0
     except Refused as exc:
         print(f"Nothing was changed. {exc}")
+        return 1
+    except (sqlite3.Error, OSError) as exc:
+        from app.main_db import database_problem
+        print(f"Nothing was changed. {database_problem(exc)}")
         return 1
     except (KeyboardInterrupt, EOFError):
         print("\nNothing was changed. Cancelled.")
