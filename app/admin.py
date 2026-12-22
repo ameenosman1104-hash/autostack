@@ -1,4 +1,4 @@
-from flask import Blueprint, render_template, request, redirect, url_for, flash, session
+from flask import Blueprint, abort, current_app, render_template, request, redirect, url_for, flash, session
 from flask_login import login_required, current_user
 from .main_db import get_all_tenants, create_tenant, update_tenant, delete_tenant, get_user_by_id
 from .tenant_db import init_tenant_db
@@ -16,6 +16,14 @@ def admin_required(f):
             return redirect(url_for("dashboard.index"))
         return f(*args, **kwargs)
     return decorated
+
+
+def _refuse_protected_account(account, action):
+    """These pages manage shops only. Stop before anything changes if the target is an administrator or yourself."""
+    if account["is_admin"] or str(account["id"]) == str(current_user.id):
+        current_app.logger.warning("Refused to %s protected account %s (requested by account %s)",
+                                   action, account["id"], current_user.id)
+        abort(403, description="Administrator accounts cannot be changed or deleted here.")
 
 
 @admin_bp.route("/")
@@ -61,6 +69,7 @@ def edit_tenant(tid):
     if not tenant:
         flash("Tenant not found.", "danger")
         return redirect(url_for("admin.index"))
+    _refuse_protected_account(tenant, "edit")
     if request.method == "POST":
         kwargs = {
             "business_name": request.form.get("business_name", "").strip(),
@@ -75,8 +84,10 @@ def edit_tenant(tid):
                 flash(f"Password not changed: {problem}", "danger")
                 return render_template("admin/edit_tenant.html", tenant=tenant)
             kwargs["password"] = pwd
-        update_tenant(tid, **kwargs)
-        flash("Tenant updated.", "success")
+        if update_tenant(tid, **kwargs):
+            flash("Tenant updated.", "success")
+        else:
+            flash("Nothing was changed: that shop account is no longer available.", "danger")
         return redirect(url_for("admin.index"))
     return render_template("admin/edit_tenant.html", tenant=tenant)
 
@@ -85,13 +96,22 @@ def edit_tenant(tid):
 @login_required
 @admin_required
 def remove_tenant(tid):
-    import shutil
     from .tenant_db import _db_path
-    db_file = _db_path(tid)
-    if os.path.exists(db_file):
-        os.remove(db_file)
-    delete_tenant(tid)
-    flash("Tenant deleted.", "success")
+    tenant = get_user_by_id(tid)
+    if not tenant:
+        flash("Tenant not found.", "danger")
+        return redirect(url_for("admin.index"))
+    _refuse_protected_account(tenant, "delete")
+
+    def remove_shop_file():
+        db_file = _db_path(tid)
+        if os.path.exists(db_file):
+            os.remove(db_file)
+
+    if delete_tenant(tid, remove_shop_file):
+        flash("Tenant deleted.", "success")
+    else:
+        flash("Nothing was deleted: that shop account is no longer available.", "danger")
     return redirect(url_for("admin.index"))
 
 
