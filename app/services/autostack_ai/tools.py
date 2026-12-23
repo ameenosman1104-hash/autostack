@@ -8,6 +8,7 @@
 - Every result carries `display` rows (label, value) that the page shows as the verified figures behind an
   answer, and the raw values used to check that every number in the AI's answer came from these results.
 """
+import re
 from datetime import date
 
 from .. import shop_time
@@ -34,6 +35,20 @@ class ToolContext:
         self.today = today or date.fromisoformat(shop_time.today_business_date(self.conn))
         self.codes = non_stock_codes(self.conn)
         self._analysis = None
+        self._purchasing = None
+
+    @property
+    def purchasing(self):
+        if self._purchasing is None:
+            self._purchasing = m.purchase_suggestions(self.conn, self.analysis, limit=100000)
+        return self._purchasing
+
+    @property
+    def urgency(self):
+        """Calculated purchasing urgency of every physical product, by the name the AI sees."""
+        status = self.purchasing["urgency"]
+        return {_label({"name": p["product_name"], "brand": p["brand"], "size": p["tyre_size"], "pattern": p["pattern"]}):
+                status[p["product_id"]] for p in self.analysis["products"]}
 
     @property
     def analysis(self):
@@ -65,6 +80,19 @@ def _pct(v):
     return f"{v:+g}%" if v is not None else "no comparison"
 
 
+def _comparison_warning(p, change, current, previous, count=None):
+    """Why a change against the comparison period may mislead, or None when it can be read normally."""
+    if previous <= 0:
+        return f"Nothing was recorded in {p.compare.label}, so no growth rate can be calculated." if current > 0 else None
+    if change is not None and change >= 100 and (previous * 5 < current or (count is not None and count < 5)):
+        sales = "" if count is None else f" from {count} sale{'s' if count != 1 else ''}"
+        return (f"The comparison period ({p.compare.label}) recorded only {_r(previous)}{sales}. The {_pct(change)} "
+                "change comes from that very low base and is not a normal growth rate.")
+    if p.kind == "week" and p.days <= 3:
+        return f"This week covers only {p.days} day{'s' if p.days != 1 else ''} so far, too short to show a trend."
+    return None
+
+
 # ── tools ──────────────────────────────────────────────────────────────────────
 
 def sales_summary(ctx, period):
@@ -92,6 +120,10 @@ def sales_summary(ctx, period):
                ("Average sale", f"{data['average_sale']} (was {data['previous_average_sale']})"),
                ("Tyres and products / services", f"{data['tyre_and_product_revenue']} / {data['service_revenue']}"),
                ("Credit sales (not yet paid)", data["credit_sales"])]
+    warning = _comparison_warning(p, ch["sales_cents"], cur["sales_cents"], prev["sales_cents"], prev["invoice_count"])
+    if warning:
+        data["comparison_warning"] = warning
+        display.insert(2, ("About this comparison", warning))
     notes = ["Sales are as recorded at the POS; VAT is not separated.",
              "Returns are not recorded in this version, so sales are not net of returns."]
     return data, display, notes
@@ -121,7 +153,7 @@ def stock_alerts(ctx, limit):
     rows = m.stock_alerts(ctx.analysis, limit)
     s = ctx.analysis["summary"]
     items = [{"product": _label(r), "code": clean_text(r["code"], 40), "state": r["state"].replace("_", " "),
-              "priority": r["severity"], "in_stock": r["stock"], "reorder_level": r["reorder_level"],
+              "purchase_urgency": ctx.purchasing["urgency"][r["product_id"]], "in_stock": r["stock"], "reorder_level": r["reorder_level"],
               "sold_last_30_days": r["sold_30d"], "sold_last_90_days": r["sold_90d"],
               "days_of_stock_left": r["days_left"], "summary": clean_text(r["reason"], 200)} for r in rows]
     data = {"out_of_stock": s["out_of_stock_count"], "below_reorder_level": s["below_reorder_count"],
@@ -129,25 +161,41 @@ def stock_alerts(ctx, limit):
             "services_excluded": s["excluded_non_stock"], "items": items}
     display = [("Out of stock / below / at reorder level",
                 f"{s['out_of_stock_count']} / {s['below_reorder_count']} / {s['at_reorder_count']}")]
-    display += [(it["product"], f"{it['priority'].title()}: {it['summary']}") for it in items]
+    display += [(it["product"], f"{it['purchase_urgency']}: {it['summary']}") for it in items]
     return data, display, ["Services and non-stock items are excluded from stock analysis."]
 
 
+LEAD_SOURCES = {"supplier": "set for this supplier", "default": "estimated default, not set for this supplier"}
+
+
 def purchase_suggestions(ctx, limit):
-    p = m.purchase_suggestions(ctx.conn, ctx.analysis, limit=limit)
-    items = [{"product": _label(r), "code": clean_text(r["code"], 40), "supplier": clean_text(r["supplier"]) or None,
-              "order_quantity": r["order_qty"], "in_stock": r["stock"], "sold_last_30_days": r["sold_30d"],
-              "sold_last_90_days": r["sold_90d"], "daily_demand": r["daily_demand"], "lead_time_days": r["lead_days"],
-              "lead_time_source": r["lead_source"], "estimated_cost": _r(r["estimated_cost_cents"]),
-              "priority": r["severity"], "why": clean_text(r["why"], 300)} for r in p["items"]]
+    p = ctx.purchasing
+    items = []
+    for r in p["items"][:limit]:
+        item = {"product": _label(r), "code": clean_text(r["code"], 40), "supplier": clean_text(r["supplier"]) or None,
+                "purchase_urgency": r["urgency"], "in_stock": r["stock"], "sold_last_30_days": r["sold_30d"],
+                "sold_last_90_days": r["sold_90d"], "days_of_stock_left": r["days_left"],
+                "daily_demand": r["daily_demand"], "lead_time_days": r["lead_days"],
+                "lead_time_source": LEAD_SOURCES[r["lead_source"]], "safety_stock_days": r["safety_days"],
+                "why": clean_text(r["why"], 300)}
+        if r["order_qty"]:       # a product that can wait has no quantity to order
+            item.update(order_quantity=r["order_qty"], estimated_cost=_r(r["estimated_cost_cents"]))
+        items.append(item)
     data = {"products_to_order": p["count"], "total_units": p["total_units"],
             "estimated_total_cost": _r(p["estimated_cost_cents"]), "products_without_cost": p["missing_cost"],
             "cover_days": p["cover_days"], "items": items}
+    if not p["count"]:
+        data = {"result": "No product needs ordering now or soon.", "items": items}
     display = [("Suggested order", f"{p['total_units']} units across {p['count']} products, about "
-                                   f"{_r(p['estimated_cost_cents'])} at last cost")]
-    display += [(it["product"], f"Order {it['order_quantity']} ({it['why']})") for it in items]
-    notes = ["Suggestions only: nothing is ordered. Products with no sales in 90 days get no suggestion.",
-             "Costs use each product's last purchase cost."]
+                                   f"{_r(p['estimated_cost_cents'])} at last cost" if p["count"] else "Nothing needs ordering now")]
+    display += [(it["product"], it["purchase_urgency"]
+                 + (f", {it['order_quantity']} units, {it['estimated_cost']}" if "order_quantity" in it else "") + f". {it['why']}")
+                for it in items]
+    notes = ["Suggestions only: nothing is ordered. Costs use each product's last purchase cost.",
+             "Urgency shows what the stock needs, not what you can afford: AutoStack does not know your bank balance."]
+    if p["default_lead"]:
+        notes.append(f"Where a supplier has no lead time set, an estimated default of {m.DEFAULT_LEAD_DAYS} days is used. "
+                     "Set the real one under Suppliers.")
     return data, display, notes
 
 
@@ -217,6 +265,9 @@ def cash_flow(ctx, period):
                ("Cash / card / EFT", f"{data['cash']} / {data['card']} / {data['eft']}"),
                ("Debtor payments", data["debtor_payments"]),
                ("Credit sales (not cash)", data["credit_sales_not_yet_paid"])]
+    warning = _comparison_warning(p, data["money_received_change_pct"], cur["received_cents"], prev["received_cents"])
+    if warning:
+        data["comparison_warning"] = warning
     return data, display, [c["basis"] + "."]
 
 
@@ -297,8 +348,8 @@ TOOLS = {
                     {"by": {"type": "string", "enum": GROUPINGS}, "period": _PERIOD, "limit": _LIMIT}),
     "stock_alerts": (stock_alerts, "Physical products out of stock, below or at reorder level, or about to run out.",
                      {"limit": _LIMIT}),
-    "purchase_suggestions": (purchase_suggestions, "What to order and how many, from sales speed and supplier lead "
-                             "time, with estimated cost.", {"limit": _LIMIT}),
+    "purchase_suggestions": (purchase_suggestions, "What to order, how urgently and how many, from sales speed, stock "
+                             "and supplier lead time, with estimated cost.", {"limit": _LIMIT}),
     "slow_stock": (slow_stock, "Stock on hand with no sale in 90 days and the money tied up in it.", {"limit": _LIMIT}),
     "stock_value": (stock_value, "Money tied up in stock at last purchase cost, and at selling price.", {}),
     "debtor_summary": (debtor_summary, "Money owed by debtors: total, age buckets, largest balances (anonymised), "
@@ -313,8 +364,44 @@ TOOLS = {
 }
 
 
+# A broad question needs the whole business, not three parts of it. The planner asks for one "business_review" and
+# the server runs this fixed set. The tools are local calculations, so breadth adds no AI call.
+REVIEW = "business_review"
+REVIEW_TOOLS = [("sales_summary", {"period": None}), ("cash_flow", {"period": None}),
+                ("top_sellers", {"by": "product", "period": None, "limit": 3}),
+                ("top_sellers", {"by": "service", "period": None, "limit": 3}),
+                ("stock_alerts", {"limit": 4}), ("purchase_suggestions", {"limit": 4}), ("slow_stock", {"limit": 4}),
+                ("debtor_summary", {}), ("margin_estimate", {"period": None})]
+_FUTURE = re.compile(r"\b(?:next|coming|upcoming)\s+(?:[\w-]+\s+){0,2}(?:days?|weeks?|months?)\b|\bnext week\b|\btomorrow\b|"
+                     r"\b[\w]+[- ]days?\s+(?:\w+\s+){0,2}plan\b|\baction plan\b", re.I)
+_PAST = re.compile(r"\b(?:this|last|past|previous)\s+(?:week|month|\w+\s+days)\b|\btoday\b|\byesterday\b|\bso far\b", re.I)
+
+
+def plan_periods(question, plan):
+    """"The next seven days" is when the owner will act, not the period to analyse. For a question that only looks
+    ahead, history comes from the last 30 days instead of a week or month that may have just started."""
+    if not _FUTURE.search(question) or _PAST.search(question):
+        return plan
+    return [(name, {**args, "period": "last_30"} if args.get("period") in ("today", "week", "month") else args)
+            for name, args in plan]
+
+
+def expand_review(plan):
+    """Replace a business_review call with its fixed tools; other calls add only what the review does not cover."""
+    period = next((args.get("period") for name, args in plan if name == REVIEW), None)
+    if period not in PERIODS:
+        return [(name, args) for name, args in plan if name != REVIEW]
+    covered = {name for name, _ in REVIEW_TOOLS}
+    return ([(name, {k: (period if k == "period" else v) for k, v in args.items()}) for name, args in REVIEW_TOOLS]
+            + [(name, args) for name, args in plan if name != REVIEW and name not in covered][:1])
+
+
 def openai_tool_definitions():
-    defs = []
+    defs = [{"type": "function", "name": REVIEW, "strict": True,
+             "description": "Everything needed for broad advice: sales, money received, best products and services, "
+                            "stock alerts, what to order, slow stock, debtors and estimated margins.",
+             "parameters": {"type": "object", "properties": {"period": _PERIOD}, "required": ["period"],
+                            "additionalProperties": False}}]
     for name, (_fn, description, props) in TOOLS.items():
         defs.append({"type": "function", "name": name, "description": description, "strict": True,
                      "parameters": {"type": "object", "properties": props, "required": list(props),
@@ -380,4 +467,4 @@ def route(question):
         chosen = [(n, {**a, "period": "today"} if "period" in a else a) for n, a in chosen]
     elif "week" in q:
         chosen = [(n, {**a, "period": "week"} if "period" in a else a) for n, a in chosen]
-    return chosen or [("sales_summary", {"period": "month"})]
+    return plan_periods(q, chosen or [("sales_summary", {"period": "month"})])

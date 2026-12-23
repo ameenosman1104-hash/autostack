@@ -179,13 +179,14 @@
     </div>
     <div class="ai-tabpane active" id="t-order">
       {% if o.purchasing['items'] %}
-      <p class="small ai-muted mb-2">To cover supplier lead time plus {{ o.purchasing.cover_days }} days at each product's sales speed:
-        <strong>{{ o.purchasing.total_units }} units, about {{ o.purchasing.estimated_cost_cents|rand_whole }}</strong> at last cost{% if o.purchasing.missing_cost %} ({{ o.purchasing.missing_cost }} without a cost price){% endif %}. Suggestions only; nothing is ordered.</p>
+      <p class="small ai-muted mb-2">{% if o.purchasing.count %}To cover supplier lead time plus {{ o.purchasing.cover_days }} days at each product's sales speed:
+        <strong>{{ o.purchasing.total_units }} units, about {{ o.purchasing.estimated_cost_cents|rand_whole }}</strong> at last cost{% if o.purchasing.missing_cost %} ({{ o.purchasing.missing_cost }} without a cost price){% endif %}. Suggestions only; nothing is ordered.{% else %}Nothing needs ordering now.{% endif %}
+        Urgency shows what the stock needs, not what you can afford.{% if o.purchasing.default_lead %} Suppliers with no lead time set use an estimated default of 7 days.{% endif %}</p>
       <div class="table-responsive"><table class="table table-sm ai-table">
         <thead><tr><th>Product</th><th class="text-end">Order</th><th class="text-end d-none d-md-table-cell">In stock</th><th class="text-end d-none d-md-table-cell">Sold 30d</th><th class="text-end">Est. cost</th><th class="d-none d-lg-table-cell">Why</th></tr></thead>
         <tbody>{% for r in o.purchasing['items'] %}
-          <tr><td><span class="ai-dot sev-{{ r.severity }}"></span>{{ product_cell(r) }}{% if r.supplier %}<div class="ai-sub">{{ r.supplier }}</div>{% endif %}</td>
-            <td class="text-end"><strong>{{ r.order_qty }}</strong></td><td class="text-end d-none d-md-table-cell">{{ r.stock|qty }}</td>
+          <tr><td><span class="ai-dot sev-{{ r.severity }}"></span>{{ product_cell(r) }}<div class="ai-sub"><strong>{{ r.urgency }}</strong>{% if r.supplier %} · {{ r.supplier }}{% endif %}</div></td>
+            <td class="text-end"><strong>{{ r.order_qty or '—' }}</strong></td><td class="text-end d-none d-md-table-cell">{{ r.stock|qty }}</td>
             <td class="text-end d-none d-md-table-cell">{{ r.sold_30d|qty }}</td>
             <td class="text-end">{{ r.estimated_cost_cents|rand_whole if r.estimated_cost_cents is not none else '—' }}</td>
             <td class="small ai-muted d-none d-lg-table-cell">{{ r.why }}</td></tr>{% endfor %}
@@ -435,6 +436,9 @@
     const ul = el('ul'); items.forEach(t => ul.appendChild(el('li', null, t))); frag.appendChild(ul); return frag;
   }
 
+  const KINDS = { fact: ['Recorded', 'ai-tag-calc'], estimate: ['Estimate', 'ai-tag-est'], recommendation: ['Recommended', 'ai-tag-ai'] };
+  function kindTag(kind) { const k = KINDS[kind] || KINDS.estimate; return el('span', 'ai-tag ms-2 ' + k[1], k[0]); }
+
   function render(result, question) {
     answer.replaceChildren(); answer.hidden = false;
     const head = el('div', 'ai-answer-head');
@@ -445,14 +449,38 @@
     if (result.cached) answer.appendChild(el('div', 'ai-sub', 'Answered from cache (no AI charge). Your figures have not changed since.'));
     if (result.notice) answer.appendChild(el('div', 'ai-notice', result.notice));
     if (result.answer) answer.appendChild(el('p', 'mb-1', result.answer));
-    [['Key points', result.key_points], ['Suggested actions', result.actions], ['Missing or estimated information', result.missing_information]]
-      .forEach(([t, items]) => { const n = list(t, items); if (n) answer.appendChild(n); });
+    (result.sections || []).forEach(s => {
+      const h = el('h6', null, s.heading); answer.appendChild(h);
+      const same = s.points.every(p => p.kind === s.points[0].kind);
+      if (same) h.appendChild(kindTag(s.points[0].kind));
+      const ul = el('ul');
+      s.points.forEach(p => { const li = el('li', null, p.text); if (!same) li.appendChild(kindTag(p.kind)); ul.appendChild(li); });
+      answer.appendChild(ul);
+    });
+    if ((result.purchasing || []).length) {
+      answer.appendChild(el('h6', null, 'Purchasing urgency (calculated)'));
+      const ul = el('ul', 'ai-list');
+      result.purchasing.forEach(r => {
+        const li = el('li'), d = el('div');
+        d.appendChild(el('strong', null, r.urgency + ': ')); d.appendChild(document.createTextNode(r.product + (r.order ? ' (' + r.order + ')' : '')));
+        d.appendChild(el('div', 'ai-sub', r.reason)); li.appendChild(d); ul.appendChild(li);
+      });
+      answer.appendChild(ul);
+      answer.appendChild(el('p', 'ai-sub', 'Shows what your stock needs, not what you can afford. AutoStack does not know your bank balance.'));
+    }
+    const limits = list('Keep in mind', result.missing_information); if (limits) answer.appendChild(limits);
+    let box = answer;
+    if (result.mode === 'ai' && (result.figures || []).length) {
+      box = el('details', 'mt-2'); box.appendChild(el('summary', 'ai-settings-summary', 'Calculated figures behind this answer'));
+      box.open = !!result.verification?.opening_removed;   // part of the direct answer is missing: show the figures
+      answer.appendChild(box);
+    }
     (result.figures || []).forEach(f => {
-      answer.appendChild(el('h6', null, 'Calculated: ' + f.title));
+      box.appendChild(el('h6', null, 'Calculated: ' + f.title));
       const table = el('table', 'ai-fig'); const tb = el('tbody');
       f.rows.forEach(r => { const tr = el('tr'); tr.appendChild(el('td', null, r[0])); tr.appendChild(el('td', null, r[1])); tb.appendChild(tr); });
-      table.appendChild(tb); answer.appendChild(table);
-      (f.notes || []).forEach(n => answer.appendChild(el('div', 'ai-sub', n)));
+      table.appendChild(tb); box.appendChild(table);
+      (f.notes || []).forEach(n => box.appendChild(el('div', 'ai-sub', n)));
     });
     if (result.links && result.links.length) {
       const p = el('div', 'mt-2');

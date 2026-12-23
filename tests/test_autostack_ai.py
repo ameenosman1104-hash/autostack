@@ -85,8 +85,16 @@ def _q(tid, sql, params=()):
         conn.close()
 
 
+def _section(heading, *texts, kind="fact"):
+    return {"heading": heading, "points": [{"kind": kind, "text": t} for t in texts]}
+
+
+def _texts(result):
+    return [p["text"] for s in result["sections"] for p in s["points"]]
+
+
 def _answer(**over):
-    base = {"answer": "Sales are calculated from completed invoices.", "key_points": [], "actions": [],
+    base = {"answer": "Sales are calculated from completed invoices.", "sections": [],
             "missing_information": [], "product_codes": []}
     base.update(over)
     return base
@@ -234,8 +242,10 @@ def test_purchase_suggestions_are_specific_and_skip_services():
     assert "CO-2055516" in codes and "BR-1956515" in codes
     assert "WA-LEGACY" not in codes and "PI-2254517" not in codes and "BF-2656517" not in codes
     for item in plan["items"]:
-        assert item["order_qty"] > 0 and item["why"] and "Review replenishment" not in item["why"]
-    assert plan["total_units"] == sum(i["order_qty"] for i in plan["items"])
+        assert item["why"] and "Review replenishment" not in item["why"]
+        # Only orders carry a quantity: a product that can wait has nothing to order yet.
+        assert bool(item["order_qty"]) == (item["urgency"] in (metrics.ORDER_NOW, metrics.ORDER_SOON))
+    assert plan["total_units"] == sum(i["order_qty"] or 0 for i in plan["items"])
 
 
 def test_empty_shop_explains_missing_data_instead_of_inventing():
@@ -430,12 +440,12 @@ def test_invented_figures_are_removed(monkeypatch, request_ctx):
     tid = _shop()
     mock = _order_mock(_answer(answer="Order the Continental PremiumContact 6 205/55R16 first. "
                                       "This will make you R 987,654.32 extra profit.",
-                               key_points=["Your net profit is 47.3%"], actions=["Order 21 units"]))
+                               sections=[_section("Points", "Your net profit is 47.3%", "Order 77 units")]))
     _ai_on(monkeypatch, mock)
     result = advisor.ask(tid, "What should I order?", "req-0000002", ai_allowed=True)
-    assert "987,654" not in result["answer"] and result["key_points"] == []
-    assert result["verification"]["removed"] >= 2
-    assert result["notice"] and "removed" in result["notice"]
+    assert "987,654" not in result["answer"] and result["sections"] == []
+    assert result["verification"]["removed"] == 3
+    assert "could not be matched" in result["notice"]
 
 
 def test_answer_with_only_invented_figures_falls_back_to_calculations(monkeypatch, request_ctx):
@@ -900,17 +910,15 @@ def test_logout_revokes_old_advisor_cookie():
     assert "/ai/unlock" in response.headers["Location"]
 
 
-def test_verifier_allows_identifiers_from_any_tool_list_but_no_figures():
-    from types import SimpleNamespace
+def test_verifier_allows_identifiers_from_any_tool_list_but_no_unproven_figures():
     results = [{"tool": "top_sellers", "data": {"items": [{"item": "205/55R16", "code": ""}]}, "display": [], "notes": []},
                {"tool": "slow_stock", "data": {"items": [{"product": "Pirelli P Zero 225/45R17", "code": "PI-2254517"}]},
                 "display": [], "notes": []}]
-    parsed = SimpleNamespace(answer="205/55R16 sells best. Stop ordering the Pirelli P Zero 225/45R17 (PI-2254517). "
-                                    "It made 12 sales.", key_points=["225/45R17 is not selling", "Sold 4 units"],
-                             actions=[], missing_information=[])
+    parsed = llm.Answer(**_answer(answer="205/55R16 sells best. Stop ordering the Pirelli P Zero 225/45R17 (PI-2254517). "
+                                    "It made 12 sales.", sections=[_section("Slow", "225/45R17 is not selling", "Sold 4 units")]))
     checked = advisor.verify(parsed, results)
     assert "205/55R16 sells best." in checked["answer"] and "PI-2254517" in checked["answer"]
-    assert "12" not in checked["answer"] and checked["key_points"] == ["225/45R17 is not selling"]
+    assert "12" not in checked["answer"] and _texts(checked) == ["225/45R17 is not selling"]
     assert checked["removed"] == 2
 
 
@@ -934,15 +942,16 @@ def test_ask_removes_a_misnamed_product_and_links_use_catalogue_names(monkeypatc
                           mo.structured_answer(_answer(
                               answer="The Roadstone Eurostone 195/50R15 sells below cost. Raise its selling price in "
                                      "Stock Management.",
-                              key_points=["Roadstone Eurostone priced below cost", "Roadstone Eurovis 195/50R15 sells below cost"],
+                              sections=[_section("Prices", "Roadstone Eurostone priced below cost",
+                                                 "Roadstone Eurovis 195/50R15 sells below cost")],
                               product_codes=["RS-1955015"]))])
     _ai_on(monkeypatch, mock)
     result = advisor.ask(tid, "How can I increase my profit?", "req-ground01", ai_allowed=True)
     assert result["mode"] == "ai" and "Eurostone" not in json.dumps(result)
     assert result["answer"] == "Raise its selling price in Stock Management."
-    assert result["key_points"] == ["Roadstone Eurovis 195/50R15 sells below cost"]
+    assert _texts(result) == ["Roadstone Eurovis 195/50R15 sells below cost"]
     assert {"label": "Roadstone Eurovis 195/50R15"}.items() <= result["links"][0].items()
-    assert "names must match" in result["notice"]
+    assert "could not be matched" in result["notice"]
 
 
 def test_explain_every_period_fits_the_input_cap_and_sends_no_personal_data(monkeypatch, request_ctx):
@@ -964,3 +973,294 @@ def test_explain_every_period_fits_the_input_cap_and_sends_no_personal_data(monk
     payload = json.dumps([r["body"] for r in mock.requests]).lower()
     for value in fx.PII["names"] + fx.PII["phones"] + fx.PII["emails"] + fx.PII["registrations"]:
         assert value.lower() not in payload, value
+
+
+# ── adviser quality: figures, periods, breadth and low comparison bases ────────
+
+def _review(tid, period="last_30"):
+    ctx = tools.ToolContext(tid)
+    try:
+        return advisor._run(ctx, [("business_review", {"period": period})])
+    finally:
+        ctx.close()
+
+
+def test_proven_figures_stay_and_mislabelled_ones_are_removed(request_ctx):
+    from app.services.autostack_ai.figures import FigureCheck
+    results = _review(_shop())
+    data = {r["tool"]: r["data"] for r in results}
+    sales, debts, buy = data["sales_summary"], data["debtor_summary"], data["purchase_suggestions"]["items"]
+    first, second = buy[0], buy[1]
+    check = FigureCheck(results, advisor._identifiers(results))
+    good = [f"Sales in the last 30 days were {sales['sales']}, up {sales['sales_change_pct']}% from {sales['previous_sales']}.",
+            f"Order {first['order_quantity']} {first['product']} for about {first['estimated_cost']}.",
+            f"Day 1: Phone the largest debtor about the {data['debtor_summary']['largest_balances'][0]['balance']} balance.",
+            f"Debtors owe {debts['outstanding']}, including {debts['owed_over_60_days']} older than 60 days.",
+            "Days 2-3: Offer the Pirelli P Zero 225/45R17 fitted as a package over the next 7 days."]
+    for text in good:
+        assert check.check(text)[0], text
+    bad = [f"Sales in the last 30 days were {debts['outstanding']}.",                       # debt called sales
+           f"Sales in the last 30 days were {sales['previous_sales']}.",                    # the earlier period
+           f"Sales this week were {sales['sales']}.",                                       # another period
+           f"Sales are down {sales['sales_change_pct']}%.",                                 # wrong direction
+           f"Order {second['product']} for {first['estimated_cost']}.",                     # another product's cost
+           f"Your net profit is {data['margin_estimate']['estimated_gross_profit_on_products']}.",
+           f"Debtors owe {debts['owed_over_60_days']}.",                                    # part shown as the total
+           "Give a 12% discount.", "Sales reached fifteen thousand rand.", "Sales were R 15k.", "You sold 9,999 units."]
+    assert [t for t in bad if check.check(t)[0]] == []
+
+
+def test_estimates_are_labelled_even_when_the_model_calls_them_facts(request_ctx):
+    results = _review(_shop())
+    margin = next(r["data"] for r in results if r["tool"] == "margin_estimate")
+    out = advisor.verify(llm.Answer(**_answer(sections=[_section(
+        "Money", f"Gross profit on products is {margin['estimated_gross_profit_on_products']}.")])), results)
+    assert out["sections"][0]["points"][0]["kind"] == "estimate"
+
+
+def test_future_horizon_is_not_used_as_the_history_period():
+    week = [("sales_summary", {"period": "week"}), ("debtor_summary", {})]
+    last_30 = [("sales_summary", {"period": "last_30"}), ("debtor_summary", {})]
+    for question in ("What should I do over the next seven days?", "Give me a seven-day action plan",
+                     "What are my priorities for next week?", "Give me a 7-day plan to improve cash flow"):
+        assert tools.plan_periods(question, week) == last_30, question
+    for question in ("How were sales this week?", "What did I sell today?", "Use this month's sales to plan the next 7 days"):
+        assert tools.plan_periods(question, week) == week, question
+    assert all(a.get("period") != "week" for _, a in tools.route("How do I improve sales in the next week?"))
+
+
+def test_business_review_covers_the_whole_business_within_the_input_cap(monkeypatch, request_ctx):
+    tid = _shop()
+    mock = mo.MockOpenAI([mo.function_calls([("business_review", {"period": "week"})]), mo.structured_answer(_answer())])
+    _ai_on(monkeypatch, mock)
+    result = advisor.ask(tid, "What should I focus on over the next seven days?", "req-review01", ai_allowed=True)
+    assert result["mode"] == "ai" and len(mock.requests) == 2
+    assert {f["tool"] for f in result["figures"]} == {"sales_summary", "cash_flow", "top_sellers", "stock_alerts",
+                                                      "purchase_suggestions", "slow_stock", "debtor_summary", "margin_estimate"}
+    body = mock.requests[1]["body"]
+    assert "Last 30 days" in json.dumps(body["input"]) and "This week" not in json.dumps(body["input"])
+    assert config.estimate_tokens(json.dumps(body["input"], ensure_ascii=False)) < config.max_input_tokens() * 0.75
+    payload = json.dumps([r["body"] for r in mock.requests]).lower()
+    for value in fx.PII["names"] + fx.PII["phones"] + fx.PII["emails"] + fx.PII["registrations"]:
+        assert value.lower() not in payload, value
+
+
+def test_huge_increase_over_a_tiny_base_is_explained():
+    month = periods.resolve("month", date(2026, 12, 22))
+    text = tools._comparison_warning(month, 7400.0, 1_500_000, 20_000, 1)
+    assert "only R 200.00 from 1 sale" in text and "not a normal growth rate" in text
+    assert tools._comparison_warning(month, 12.0, 1_120_000, 1_000_000, 40) is None
+    assert "no growth rate" in tools._comparison_warning(month, None, 100, 0, 0)
+
+
+def test_wrong_stock_sales_and_order_quantities_never_pass(request_ctx):
+    from app.services.autostack_ai.figures import FigureCheck
+    results = _review(_shop(), "month")
+    check = FigureCheck(results, advisor._identifiers(results))
+    rows = {}
+    for r in results:
+        for value in r["data"].values():
+            for row in value if isinstance(value, list) else []:
+                if row.get("product"):
+                    rows.setdefault(row["product"], {}).update(row)
+    templates = {"in_stock": ["You have {n} {p} in stock.", "There are {n} units of {p} left.", "{p}: {n} in stock."],
+                 "order_quantity": ["Order {n} {p}.", "Buy {n} units of {p} first.", "{p}: order {n}."],
+                 "sold_last_30_days": ["{p} sold {n} units in the last 30 days."],
+                 "reorder_level": ["{p} has a reorder level of {n}."]}
+    in_words = {0: "zero", 1: "one", 2: "two", 4: "four", 5: "five", 6: "six", 8: "eight", 10: "ten", 12: "twelve",
+                21: "twenty-one", 34: "thirty-four", 38: "thirty-eight", 50: "fifty"}
+    for product, row in rows.items():
+        for field, texts in templates.items():
+            for n, word in in_words.items():
+                for text in (t.format(n=form, p=product) for t in texts for form in (n, word)):
+                    if row.get(field) == n:
+                        assert check.check(text)[0], text
+                    else:
+                        assert not check.check(text)[0], text
+    # Quantities of two products in one sentence cannot be swapped, nor a 30-day count called "this month".
+    a, b = [r for r in results if r["tool"] == "purchase_suggestions"][0]["data"]["items"][1:3]
+    assert check.check(f"Order {a['order_quantity']} {a['product']} and {b['order_quantity']} {b['product']}.")[0]
+    assert not check.check(f"Order {b['order_quantity']} {a['product']} and {a['order_quantity']} {b['product']}.")[0]
+    assert not check.check(f"{a['product']} sold {a['sold_last_30_days']:g} units this month.")[0]
+
+
+def test_natural_wording_of_correct_figures_is_kept(request_ctx):
+    """Wording from the paid comparison of 2026-12-23 that the first checker wrongly removed."""
+    from app.services.autostack_ai.figures import FigureCheck
+    results = _review(_shop())
+    check = FigureCheck(results, advisor._identifiers(results))
+    slow = next(r["data"] for r in results if r["tool"] == "slow_stock")
+    for text in ("Four BFGoodrich All-Terrain T/A KO2 265/65R17 tyres tie up R 10,400 at cost.",
+                 "Six Pirelli P Zero 225/45R17 tyres tie up R 9,900 at cost; the last recorded sale was 120 days ago.",
+                 f"{slow['value_at_cost']} is tied up in the BFGoodrich All-Terrain and the Pirelli P Zero.",
+                 "Offer the BFGoodrich tyres to local 4x4 customers as a fitted set of four.",
+                 "R 19,250 is still owed and R 10,870 is over 60 days old.",
+                 "The suggested 21-unit Continental PremiumContact 6 order costs about R 24,150.",
+                 "Margins may be overstated by about 13 points if prices include VAT.",
+                 "Your exact net profit is not recorded; the closest figure is an estimated gross profit of R 49,631 on products.",
+                 "One has never sold and the other had no sale recorded for 120 days.",
+                 "The Bridgestone Turanza T005 195/65R15 has 1.6 estimated days of stock left.",
+                 "The Continental PremiumContact 6 is out of stock after 38 units sold in the last 30 days."):
+        assert check.check(text)[0], text
+    for text in ("Five BFGoodrich All-Terrain T/A KO2 265/65R17 tyres tie up R 10,400 at cost.",
+                 "R 20,300 is tied up in the Pirelli P Zero.", "R 19,250 is still owed and R 10,870 is over 90 days old.",
+                 "The suggested 34-unit Continental PremiumContact 6 order costs about R 24,150.",
+                 "Margins may be overstated by about 20 points.", "Net profit: R 49,631, not counting rent.",
+                 "Your net profit is R 49,631, not bad.", "The Continental PremiumContact 6 is out of stock after 21 units sold in the last 30 days."):
+        assert not check.check(text)[0], text
+
+
+def test_answer_cut_off_at_the_limit_keeps_complete_points_and_records_its_cost(monkeypatch, request_ctx):
+    tid = _shop()
+    full = json.dumps(_answer(answer="Restock first.", sections=[_section("Plan", "Order tyres.", "Phone debtors.", "Half a sent")]))
+    body = mo.structured_answer({}, out=700)
+    body["output"][0]["content"][0]["text"] = full[:full.index("Half a") + 6]
+    body.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+    mock = mo.MockOpenAI([mo.function_calls([("business_review", {"period": "month"})]), body])
+    _ai_on(monkeypatch, mock)
+    result = advisor.ask(tid, "Give me a plan", "req-cutoff1", ai_allowed=True)
+    assert result["mode"] == "ai" and _texts(result) == ["Order tyres.", "Phone debtors."]
+    assert "cut short" in result["notice"]
+    assert _q(tid, "SELECT output_tokens FROM ai_usage")[0][0] == 760          # planning 60 + the cut-off answer 700
+
+
+def test_unreadable_answer_still_counts_towards_the_budget(monkeypatch, request_ctx):
+    tid = _shop()
+    body = mo.structured_answer({}, out=700)
+    body["output"][0]["content"][0]["text"] = "not json"
+    mock = mo.MockOpenAI([mo.function_calls([("stock_alerts", {"limit": 3})]), body])
+    _ai_on(monkeypatch, mock)
+    assert advisor.ask(tid, "What is low?", "req-cutoff2", ai_allowed=True)["mode"] == "calculated"
+    assert tuple(_q(tid, "SELECT status, output_tokens FROM ai_usage")[0]) == ("error", 760)
+
+
+# ── purchasing urgency: calculated, never decided by the AI ───────────────────
+
+U_NOW, U_SOON, U_WAIT, U_UNSURE = metrics.ORDER_NOW, metrics.ORDER_SOON, metrics.CAN_WAIT, metrics.INSUFFICIENT
+
+
+@pytest.mark.parametrize("expected, case", [
+    # stock, sold 30 days, sold 90 days, separate sales, days of history, lead time[, source, reorder level]
+    (U_NOW, (0, 38, 68, 20, 200, 5)),                       # out of stock and selling
+    (U_NOW, (2, 38, 90, 30, 200, 5)),                       # runs out before a delivery arrives
+    (U_NOW, (4, 10, 30, 9, 200, 10)),                       # 12 days left, 10 days' delivery: inside the safety stock
+    (U_SOON, (50, 104, 312, 60, 200, 10)),                  # 14.4 days left against 10 + 3
+    (U_WAIT, (3, 3, 3, 2, 39, 5, "supplier", 6)),           # below the reorder level, but 30 days of stock
+    (U_SOON, (18, 30, 90, 20, 200, 5, "supplier", 20)),     # at the reorder level the warning comes a week earlier
+    (U_WAIT, (18, 30, 90, 20, 200, 5, "supplier", 0)),
+    (U_SOON, (0, 0, 4, 3, 200, 5)),                         # out of stock, nothing sold for a month
+    (U_SOON, (0, 1, 3, 3, 200, 5)),                         # out of stock but hardly sells
+    (U_UNSURE, (1, 8, 8, 1, 200, 5, "supplier", 6)),        # one bulk sale is not a sales speed
+    (U_UNSURE, (4, 0, 0, 0, 200, 5, "supplier", 6)),        # never sold, below its reorder level
+    (U_UNSURE, (12, 10, 10, 4, 6, 5)),                      # six days of history cannot settle it
+    (U_NOW, (1, 10, 10, 4, 6, 5)),                          # ... unless it is clear either way
+])
+def test_purchase_urgency_rules(expected, case):
+    status, _days, reason = metrics.purchase_urgency(*case)
+    assert status == expected, reason
+    assert reason
+
+
+def test_default_lead_time_is_labelled_as_an_estimate(request_ctx):
+    tid = _shop()
+    fx._set(tid, "UPDATE suppliers SET lead_time_days=0", ())
+    ctx = tools.ToolContext(tid)
+    try:
+        result = tools.run_tool(ctx, "purchase_suggestions", {"limit": 10}, "T1")
+        item = next(i for i in result["data"]["items"] if "Turanza" in i["product"])
+        assert item["lead_time_days"] == 7 and "default" in item["lead_time_source"] and "estimated default" in item["why"]
+        assert any("estimated default" in n for n in result["notes"])
+        text = f"Order the {item['product']} now: {item['days_of_stock_left']} days of stock are left against a 7-day lead time."
+        out = advisor.verify(llm.Answer(**_answer(answer=text)), [result], urgency=ctx.urgency)
+        assert out["removed"] == 0 and "estimated default" in out["answer"]
+    finally:
+        ctx.close()
+
+
+def test_ai_text_cannot_contradict_the_calculated_urgency(request_ctx):
+    tid = _shop()
+    results = _review(tid)
+    ctx = tools.ToolContext(tid)
+    status = ctx.urgency
+    ctx.close()
+    names = {k: next(p for p in status if k in p) for k in ("Continental", "Turanza", "Dunlop", "valve", "Eurovis", "BFGoodrich", "Hankook")}
+    assert [status[names[k]] for k in names] == [U_NOW, U_NOW, U_NOW, U_SOON, U_WAIT, U_UNSURE, U_WAIT]
+
+    def kept(text, heading="Purchasing"):
+        out = advisor.verify(llm.Answer(**_answer(answer="", sections=[_section(heading, text)])), results, urgency=status)
+        return out["removed"] == 0
+    p = names
+    for text in (f"Order the {p['Continental']} now.", f"Restock the {p['Turanza']} urgently, but confirm your available cash first.",
+                 f"The {p['Continental']} has zero in stock; order it now.", "The records do not show how much cash is available to spend.",
+                 "Order the two fast-selling tyres now, then order the tubeless valves soon.", f"Order soon: {p['valve']}.",
+                 f"Order the {p['Continental']} and the {p['Dunlop']} now and the {p['valve']} soon.",
+                 f"Order the {p['valve']} soon.", f"The {p['Eurovis']} order can wait.", f"Do not buy more {p['BFGoodrich']}.",
+                 f"Do not order the {p['Eurovis']} yet; it can wait.", f"The Hankook Kinergy can wait and is not urgent.",
+                 f"Order the {p['Dunlop']} now, while the {p['Eurovis']} can wait.",
+                 f"Offer the {p['BFGoodrich']} as a fitted package immediately.",
+                 f"Ask customers buying the {p['Eurovis']} whether they need alignment.",
+                 "Phone your largest debtor immediately and agree a payment date.",
+                 "I cannot confirm whether you can afford these orders without your bank balance."):
+        assert kept(text), text
+    for text in (f"Order now: {p['valve']}.", f"Can wait: {p['Dunlop']}.",
+                 f"Order the {p['Continental']} now and the {p['Eurovis']} soon.", f"Order the {p['valve']} soon, and the {p['Dunlop']} soon.", f"Do not order the {p['Continental']} yet.", f"The {p['Turanza']} can wait.", f"Hold off on the {p['Dunlop']} order.",
+                 f"The {p['Dunlop']} is not urgent.", f"Order the {p['Dunlop']} soon.", f"Order the {p['valve']} now.",
+                 f"The {p['valve']} order is urgent.", f"The {p['valve']} order can wait.", f"Order the {p['Eurovis']} now.",
+                 f"Restock the {p['Eurovis']}.", f"Consider ordering the {p['Eurovis']} this week.", f"Buy more {p['BFGoodrich']}.",
+                 f"The Hankook Kinergy order is urgent.", f"Order the {p['Eurovis']} now, while the {p['Dunlop']} can wait.",
+                 f"Prioritise replenishing the {p['Eurovis']}: it is below its reorder level.",
+                 "You can afford the suggested orders.", "You cannot afford more stock right now.", "You have enough cash for this order."):
+        assert not kept(text), text
+    out = advisor.verify(llm.Answer(**_answer(answer="", sections=[
+        _section("Stop buying for now", f"Do not reorder the {p['BFGoodrich']}.", f"Order the {p['Dunlop']} now.")])), results, urgency=status)
+    assert [(s["heading"], len(s["points"])) for s in out["sections"]] == [("Stop buying for now", 1), ("Order now", 1)]
+    assert not kept("It can wait.", p["Turanza"]) and not kept("Order it now.", p["Eurovis"])
+
+
+def test_answer_always_shows_the_calculated_urgency(monkeypatch, request_ctx):
+    tid = _shop()
+    wrong = _answer(answer="The Continental PremiumContact 6 205/55R16 can wait.", sections=[_section("Money", "Phone your largest debtor.")])
+    mock = mo.MockOpenAI([mo.function_calls([("purchase_suggestions", {"limit": 5})]), mo.structured_answer(wrong)])
+    _ai_on(monkeypatch, mock)
+    result = advisor.ask(tid, "What should I order?", "req-urgency1", ai_allowed=True)
+    assert result["mode"] == "ai" and result["answer"] == "" and "purchasing urgency" in result["notice"]
+    assert result["purchasing"][0]["urgency"] == U_NOW and "Continental" in result["purchasing"][0]["product"]
+    assert "Order now" in json.dumps(mock.requests[1]["body"]["input"])
+    assert advisor._urgency_rows([], llm.Answer(**_answer(answer="Gross profit is an estimate."))) == []
+
+
+@pytest.mark.parametrize("kind", ["ask", "explain"])
+@pytest.mark.parametrize("broken", ["cut off", "cut off early", "not json", "refused", "empty"])
+def test_every_paid_answer_is_charged_to_the_budget(monkeypatch, request_ctx, kind, broken):
+    """The rand cost and tokens reach ai_usage and the monthly total however unusable the paid answer is."""
+    tid = _shop()
+    body = mo.structured_answer(_answer(sections=[_section("Plan", "Phone debtors.", "Half a sentence here")]), out=700)
+    content = body["output"][0]["content"][0]
+    if broken.startswith("cut off"):
+        content["text"] = content["text"][:content["text"].index("Half a") + 6] if broken == "cut off" else '{"answer": "Yo'
+        body.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+    elif broken == "not json":
+        content["text"] = "not json"
+    elif broken == "refused":
+        body["output"][0]["content"] = [{"type": "refusal", "refusal": "No."}]
+    else:
+        body["output"] = []
+    plan = mo.function_calls([("stock_alerts", {"limit": 3})])
+    _ai_on(monkeypatch, mo.MockOpenAI([plan, body] if kind == "ask" else [body]))
+    if kind == "ask":
+        advisor.ask(tid, "What is low?", "req-charged1", ai_allowed=True)
+    else:
+        advisor.explain(tid, "month", "req-charged1", ai_allowed=True)
+    paid = [plan["usage"], body["usage"]] if kind == "ask" else [body["usage"]]
+    tokens = [sum(u["input_tokens"] for u in paid), sum((u.get("input_tokens_details") or {}).get("cached_tokens", 0) for u in paid),
+              sum(u["output_tokens"] for u in paid)]
+    row = _q(tid, "SELECT status, calls, input_tokens, cached_tokens, output_tokens, cost_micro_usd FROM ai_usage")[0]
+    assert row[0] == ("ok" if broken == "cut off" else "error")
+    assert list(row)[1:5] == [len(paid)] + tokens
+    assert row[5] == config.cost_micro_usd("gpt-6-luna", *tokens) > 0
+    conn = tenant_db.get_conn(tid)
+    try:
+        usage = store._usage(conn, shop_time.today_business_date(conn))
+    finally:
+        conn.close()
+    assert usage["cost_micro_usd"] == row[5] and usage["month_calls"] == len(paid)

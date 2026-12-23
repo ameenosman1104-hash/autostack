@@ -102,12 +102,13 @@ def priorities(o):
         cost_text = (f" (about {m.rand_whole(cost)} at last cost"
                      + (f"; {purchasing['missing_cost']} without a cost price" if purchasing["missing_cost"] else "")
                      + ")") if cost else " (no cost prices recorded, so the amount is unknown)"
-        running_low = [i for i in purchasing["items"] if i["stock"] > 0]
-        found.append({"kind": "purchasing", "severity": "high" if any(i["severity"] == "high" for i in purchasing["items"]) else "medium",
+        urgent = [i for i in purchasing["items"] if i["urgency"] == m.ORDER_NOW]
+        found.append({"kind": "purchasing", "severity": "high" if purchasing["now_count"] else "medium",
                       "title": f"Order {purchasing['total_units']} units across {purchasing['count']} products{cost_text}",
                       "detail": "Based on each product's sales speed and lead time, to cover the next "
                                 f"{purchasing['cover_days']} days. "
-                                + (f"Most urgent: {_names(running_low or purchasing['items'], 2)}." if purchasing["items"] else ""),
+                                + (f"Order now: {_names(urgent, 2)}." if urgent else "None is urgent; order soon.")
+                                + " This is what the stock needs; check your available cash first.",
                       "action": {"label": "See purchasing suggestions", "anchor": "purchasing"}})
 
     sales = o["sales"]

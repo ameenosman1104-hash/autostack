@@ -319,56 +319,149 @@ def _supplier_lead_times(conn):
     return lead
 
 
-def purchase_suggestions(conn, analysis, cover_days=DEFAULT_COVER_DAYS, limit=15):
-    """How many of each selling product to order to cover lead time plus `cover_days`, from real sales speed.
+ORDER_NOW, ORDER_SOON, CAN_WAIT = "Order now", "Order soon", "Can wait"
+INSUFFICIENT = "Insufficient information"
+URGENCY_RANK = {ORDER_NOW: 0, ORDER_SOON: 1, CAN_WAIT: 2, INSUFFICIENT: 3}
+MIN_SAFETY_DAYS = 3
+REVIEW_DAYS = 7               # "soon": the safety stock would be reached within a week ...
+REVIEW_DAYS_BELOW_LEVEL = 14  # ... or two weeks when the owner's own reorder level has already been reached
+MIN_SALES_EVIDENCE = 2        # separate sales in 90 days: one bulk sale is not a sales speed
+MIN_HISTORY_DAYS = 30
 
-    Only products with sales in the last 90 days are considered: with no sales history there is no basis for
-    a quantity, so none is suggested. Daily demand weights the last 30 days (60%) over the last 90 (40%).
+
+def safety_days(lead):
+    """Extra days of stock kept for late deliveries and busy days: a quarter of the lead time, at least 3."""
+    return max(MIN_SAFETY_DAYS, math.ceil(lead / 4))
+
+
+def _cover_status(days_left, lead, below_level):
+    buffer = lead + safety_days(lead)
+    if days_left <= buffer:
+        return ORDER_NOW
+    return ORDER_SOON if days_left <= buffer + (REVIEW_DAYS_BELOW_LEVEL if below_level else REVIEW_DAYS) else CAN_WAIT
+
+
+def purchase_urgency(stock, sold_30d, sold_90d, sales_90d, history_days, lead, lead_source="supplier", reorder_level=0):
+    """(urgency, days of stock left or None, reason) for one product. Stock need only: it says nothing about cash.
+
+    Order now: at the recent sales speed the stock runs out before a delivery ordered today, plus the safety stock.
+    Order soon: that point is reached within a week (two weeks when already at the owner's reorder level).
+    Can wait: the stock lasts longer. Being below the reorder level alone never makes an order urgent.
+    Insufficient information: too few separate sales, or too short a history to tell those apart.
+    """
+    stock = max(0.0, float(stock or 0))
+    below = bool(reorder_level) and stock <= reorder_level
+    if sold_90d <= 0:
+        return INSUFFICIENT, None, "No sales in the last 90 days, so there is no sales speed to base an order on."
+    if sales_90d < MIN_SALES_EVIDENCE:
+        return INSUFFICIENT, None, "Only one sale in the last 90 days, too little to judge how fast it sells."
+    rate = sold_30d / 30.0 if sold_30d > 0 else sold_90d / 90.0
+    days_left = round(stock / rate, 1)
+    safety = safety_days(lead)
+    delivery = f"{lead} days for delivery{'' if lead_source == 'supplier' else ' (estimated default)'}"
+    need = f"{delivery} plus {safety} days of safety stock"
+    if stock <= 0:
+        if sold_30d <= 0:
+            return ORDER_SOON, 0, "Out of stock. None sold in the last 30 days, possibly because there was none to sell."
+        if rate * (lead + safety) < 1:
+            return ORDER_SOON, 0, "Out of stock, but it sells slowly: less than one is likely to sell before a delivery arrives."
+        return ORDER_NOW, 0, f"Out of stock and still selling: {qty(sold_30d)} sold in the last 30 days."
+    status = _cover_status(days_left, lead, below)
+    if 0 < history_days < MIN_HISTORY_DAYS and sold_30d > 0:
+        # A 30-day average understates the speed of a product recorded for less time. Decide only if both agree.
+        if _cover_status(stock / (sold_30d / history_days), lead, below) != status:
+            return INSUFFICIENT, days_left, (f"Only {history_days} days of sales are recorded, too short to tell how "
+                                             "long this stock will last.")
+    if status == ORDER_NOW:
+        reason = f"About {days_left:g} days of stock left, against {need}."
+    elif status == ORDER_SOON:
+        reason = (f"About {days_left:g} days of stock left. Within {'two weeks' if below else 'a week'} that will be "
+                  f"down to {need}.")
+    else:
+        reason = f"About {days_left:g} days of stock left, more than a week beyond {need}."
+        if below:
+            reason = f"At or below its reorder level of {qty(reorder_level)}, but about {days_left:g} days of stock are left, more than a week beyond {need}."
+    return status, days_left, reason
+
+
+def _sales_evidence(conn, today):
+    """product id -> (separate completed sales in 90 days, first of them), and the shop's first sale day."""
+    since = (today - timedelta(days=90)).isoformat()
+    rows = conn.execute(f"""SELECT ii.product_id, COUNT(DISTINCT i.id), MIN({INVOICE_DAY})
+                            FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
+                            WHERE i.status = 'completed' AND ii.product_id IS NOT NULL AND {INVOICE_DAY} >= ?
+                            GROUP BY ii.product_id""", (since,)).fetchall()
+    first = conn.execute(f"SELECT MIN({INVOICE_DAY}) FROM invoices i WHERE i.status = 'completed'").fetchone()[0]
+    return {r[0]: (r[1], r[2]) for r in rows}, first
+
+
+def _days_since(day, today):
+    try:
+        return (today - date.fromisoformat(str(day)[:10])).days
+    except (TypeError, ValueError):
+        return None
+
+
+def purchase_suggestions(conn, analysis, cover_days=DEFAULT_COVER_DAYS, limit=15):
+    """How urgently each selling product must be ordered, and how many to order when it must.
+
+    Only "Order now" and "Order soon" products get a quantity: enough to cover lead time plus `cover_days` at the
+    real sales speed (the last 30 days weighted 60%, the last 90 days 40%). Products that would need topping up
+    but can wait, or whose sales are too few to judge, are listed without one. The totals cover the orders only.
     Nothing is ordered: the owner reviews the list and creates a purchase order themselves.
+    `urgency` holds the status of every physical product, listed or not.
     """
     lead_times = _supplier_lead_times(conn)
-    rows = []
+    today = date.fromisoformat(analysis["business_date"])
+    evidence, first_sale = _sales_evidence(conn, today)
+    shop_days = _days_since(first_sale, today)
+    rows, urgency = [], {}
     for p in analysis.get("products", []):
-        if p["units_sold_90d"] <= 0:
-            continue
-        daily = 0.6 * (p["units_sold_30d"] / 30.0) + 0.4 * (p["units_sold_90d"] / 90.0)
-        if daily <= 0:
-            continue
         supplier = (p["supplier"] or "").strip()
         lead = lead_times.get(supplier.lower())
         lead_source = "supplier" if lead else "default"
         lead = lead or DEFAULT_LEAD_DAYS
+        sales, first = evidence.get(p["product_id"], (0, None))
+        recorded = [d for d in (shop_days, _days_since(p["created_at"], today)) if d is not None]
+        history = max(min(recorded, default=0), _days_since(first, today) or 0) + 1
+        status, days_left, reason = purchase_urgency(p["current_stock"], p["units_sold_30d"], p["units_sold_90d"], sales,
+                                                     history, lead, lead_source, p["reorder_level"])
+        urgency[p["product_id"]] = status
+        if p["units_sold_90d"] <= 0:
+            continue
+        daily = 0.6 * (p["units_sold_30d"] / 30.0) + 0.4 * (p["units_sold_90d"] / 90.0)
         need = math.ceil(daily * (lead + cover_days) - 1e-9)
         if p["reorder_level"] > 0:
             need = max(need, math.ceil(p["reorder_level"]))
         stock = max(0.0, p["current_stock"])
-        order = need - stock
-        if order <= 0:
+        order = math.ceil(need - stock)
+        buy = status in (ORDER_NOW, ORDER_SOON)
+        if buy:      # at least enough to leave the "soon" range at the recent speed
+            order = max(order, 1, math.ceil(p["units_sold_30d"] / 30.0 * (lead + safety_days(lead) + REVIEW_DAYS) - stock - 1e-9))
+        elif order <= 0:
             continue
-        order = math.ceil(order)
         cost = p["last_cost_price"]
         rows.append({
             "product_id": p["product_id"], "code": p["product_code"], "name": p["product_name"],
             "brand": p["brand"], "size": p["tyre_size"], "pattern": p["pattern"], "supplier": supplier,
             "stock": p["current_stock"], "sold_30d": p["units_sold_30d"], "sold_90d": p["units_sold_90d"],
             "daily_demand": round(daily, 2), "lead_days": lead, "lead_source": lead_source,
-            "cover_days": cover_days, "target_stock": need, "order_qty": order,
-            "days_left": p["estimated_days_remaining_30d"] if p["current_stock"] > 0 else 0,
+            "safety_days": safety_days(lead), "cover_days": cover_days, "urgency": status,
+            "order_qty": order if buy else None, "days_left": days_left,
             "unit_cost_cents": cents(cost) if cost > 0 else None,
-            "estimated_cost_cents": cents(Decimal(str(cost)) * order) if cost > 0 else None,
-            "severity": p["severity"],
-            "why": (f"Sold {qty(p['units_sold_30d'])} in 30 days and {qty(p['units_sold_90d'])} in 90 "
-                    f"(about {daily:.2f} a day). Covering {lead} days' lead time"
-                    f"{'' if lead_source == 'supplier' else ' (default)'} plus {cover_days} days needs "
-                    f"{need}; {qty(stock)} in stock."),
+            "estimated_cost_cents": cents(Decimal(str(cost)) * order) if buy and cost > 0 else None,
+            "severity": {ORDER_NOW: "high", ORDER_SOON: "medium"}.get(status, "low"), "why": reason,
         })
-    order_rank = {"high": 0, "medium": 1, "low": 2}
-    rows.sort(key=lambda r: (order_rank[r["severity"]], r["days_left"] if r["days_left"] is not None else 9999))
-    costed = [r for r in rows if r["estimated_cost_cents"] is not None]
-    return {"items": rows[:limit], "count": len(rows),
-            "total_units": sum(r["order_qty"] for r in rows),
+    rows.sort(key=lambda r: (URGENCY_RANK[r["urgency"]], r["days_left"] if r["days_left"] is not None else 9999,
+                             -r["sold_30d"]))
+    orders = [r for r in rows if r["order_qty"]]
+    costed = [r for r in orders if r["estimated_cost_cents"] is not None]
+    return {"items": rows[:limit], "count": len(orders), "urgency": urgency,
+            "now_count": sum(r["urgency"] == ORDER_NOW for r in orders),
+            "total_units": sum(r["order_qty"] for r in orders),
             "estimated_cost_cents": sum(r["estimated_cost_cents"] for r in costed),
-            "missing_cost": len(rows) - len(costed), "cover_days": cover_days,
+            "missing_cost": len(orders) - len(costed), "cover_days": cover_days,
+            "default_lead": any(r["lead_source"] == "default" for r in rows),
             "basis": "Sales speed x (supplier lead time + cover days), less stock on hand; last purchase cost"}
 
 
