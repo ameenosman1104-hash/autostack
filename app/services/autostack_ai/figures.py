@@ -516,7 +516,7 @@ class FigureCheck:
         if fact.owner and TOTAL_WORDS.search(label):
             return "total_not_product"
         if fact.owner and fact.field == "value_at_cost":
-            joined = re.match(r"and\s+([^,;.:]*)", place.later, re.I)       # "R 100 is tied up in the A and the B"
+            joined = re.match(r"(?:\([^)]*\)\s*)?and\s+([^,;.:(]*)", place.later, re.I)       # "R 100 is tied up in the A and the B"
             joined = joined and self._named(place.after) and not re.search(r"\b(?:has|have|had|is|are|was|ties?|sold)\b", joined.group(1)) \
                 and self._named(joined.group(1)) - {fact.owner}
             if joined or SEVERAL.search(clause):
@@ -541,6 +541,8 @@ class FigureCheck:
         elif fact.field in ("units_sold", "total_units") and self._named(place.earlier) and not TOTAL_WORDS.search(clause):
             return "product"
         if fact.needs.startswith("Debtor "):
+            if re.search(r"\bdebtors\b", text, re.I) and not re.search(r"\b(?:largest|biggest|highest)\b(?! (?:\w+ )?debtors)|\bdebtor \d", text, re.I):
+                return "debtor"                    # several debtors: one debtor's balance is not their total
             said = place.nearest(lambda part: re.findall(r"\bdebtor (\d+)\b", part, re.I))
             number = fact.needs[7:]
             if said:

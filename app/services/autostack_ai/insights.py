@@ -146,7 +146,9 @@ def priorities(o):
         found.append({"kind": "slow_stock", "severity": "medium" if value >= 500000 else "low",
                       "title": (f"{m.rand_whole(value)} at cost is tied up in {slow['count']} products with no sale in 90 days"
                                 if value else f"{slow['count']} products in stock have not sold in 90 days"),
-                      "detail": f"Largest: {_names(slow['items'], 3)}. Consider a promotion, a bundle with fitting, "
+                      "detail": f"Largest: {_names(slow['items'], 3)}. "
+                                + ("AutoStack has less than 90 days of sales history: confirm actual demand and earlier sales first. "
+                                   "If they are low, consider" if o["history_days"] < 90 else "Consider") + " a promotion, a bundle with fitting, "
                                 "or asking the supplier about a return or swap."
                                 + (f" {slow['missing_cost']} have no cost price, so the value is incomplete." if slow["missing_cost"] else ""),
                       "action": {"label": "See slow stock", "anchor": "stock"}})

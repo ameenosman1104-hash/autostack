@@ -10,6 +10,7 @@ The additions are fixed sentences around values the tools already calculated for
 import re
 
 from .metrics import ORDER_NOW, ORDER_SOON
+from .urgency import UrgencyCheck
 
 LABEL = "calculated"          # shown on the page as "Calculated by AutoStack"
 MIN_HISTORY_DAYS = 90
@@ -27,6 +28,67 @@ ANNOUNCES = re.compile(r"^(?:here (?:are|is)|below (?:are|is)|these are)\b[^.!?]
 WHEN = {"today": "today", "week": "this week", "month": "this month", "last_month": "last month",
         "last_30": "in the last 30 days", "last_90": "in the last 90 days"}
 
+
+# ── advice about slow stock when the sales history is incomplete ───────────────
+
+IF_CONFIRMED = "If you confirm that actual demand and past sales are low: "
+CONFIRM_FIRST = " Confirm actual demand and past sales before acting on this."
+SHORT_HISTORY = "AutoStack has less than 90 days of sales history, so a product without recorded sales may still be in demand."
+NEW_PRODUCTS = "Some products were added less than 90 days ago, so having no recorded sale does not prove poor demand."
+_SLOW = re.compile(r"\bslow|unsold|never sold|not (?:sold|selling|moving)|no (?:\w+ )?sales?\b|\bt(?:ie[sd]?|ying)\b[^.;]* up\b|dead stock|excess|overstock", re.I)
+_STOP = re.compile(r"\b(?:do not|don['’]t|avoid|stop|pause|no longer|never|without|hold off|hold back)\b[^.;]{0,40}\b(?:buy\w*|order\w*|re-?order\w*|restock\w*|"
+                   r"replenish\w*|purchas\w*|add(?:ing)?|stocking|stock up|invest\w*|spend\w*)\b|\bbuy(?:ing)? (?:less|fewer)\b|\bdiscontinu\w*|\bdelist\w*", re.I)
+_REDUCE = re.compile(r"\b(?:reduc\w+|cut(?:ting)?|lower(?:ing)?|run(?:ning)? down|sell(?:ing)? (?:down|off)|shrink\w*|clear(?:ing|ance)?)\b[^.;]*\b(?:stock|inventory|range|units|tyres)\b", re.I)
+_PROMOTE = re.compile(r"\b(?:promot\w*|discount\w*|clear(?:ing|ance)?|specials?|bundl\w*|packages?|offer(?:ing)?|move|mark(?:ing)? down|markdown|return|swap|"
+                      r"sell(?:ing)? (?:down|off)|turn\w* [^.;]* into cash)\b", re.I)
+_CONFIRMED = re.compile(r"\b(?:confirm|check|verif|establish|if|unless|once)\w*\b[^.]*\b(?:demand|past sales|earlier sales|historical sales|sales history)\b", re.I)
+_STARTS = re.compile(r"^((?:days? [\d–\- to]+|step \d+)\s*:\s*)?((?:do not|don['’]t|avoid|stop|pause|offer|promote|clear|discount|bundle|sell|reduce|cut|consider|"
+                     r"move|run|return|swap|mark|hold|try|start|buy|lower|use|create|put)\b.*)$", re.I | re.S)
+
+
+def conditional(sections, answer, slow, named, short_history, new_products):
+    """Make advice to stop buying, reduce or promote slow stock depend on confirming demand and past sales, when the
+    history is too short to prove it: for the whole shop (`short_history`) or for products just added.
+    `slow`: the products without recent sales. Returns (answer, sections, the limitation to show or "")."""
+    if not short_history and not new_products:
+        return answer, sections, ""
+    changed = False
+
+    def applies(sentence, heading):
+        if _CONFIRMED.search(sentence):
+            return False
+        products = named(sentence)
+        about_slow = bool(_SLOW.search(sentence) or products & slow or (not products and _SLOW.search(heading)))
+        stop = bool(_STOP.search(sentence) or (_STOP.search(heading) and products))
+        if stop and not about_slow and "wait" in UrgencyCheck.claims(sentence):
+            return False                           # calculated purchasing urgency, based on recorded sales
+        promote = about_slow and (_PROMOTE.search(sentence) or (products and _PROMOTE.search(heading)))
+        if not (stop or promote or _REDUCE.search(sentence) or (_REDUCE.search(heading) and products)):
+            return False
+        return short_history or bool(products & new_products) or not products
+
+    def text_of(text, heading=""):
+        nonlocal changed
+        sentences = re.split(r"(?<=[.!?])\s+", text)
+        for i, sentence in enumerate(sentences):
+            following = sentences[i + 1] if i + 1 < len(sentences) else ""
+            if not sentence or not applies(sentence, heading) or _CONFIRMED.search(following):
+                continue
+            changed = True
+            m = _STARTS.match(sentence)
+            if m:
+                advice = m.group(2)
+                sentences[i] = (m.group(1) or "") + IF_CONFIRMED + advice[0].lower() + advice[1:]
+            else:
+                sentences[i] = sentence + ("" if sentence[-1] in ".!?" else ".") + CONFIRM_FIRST
+        return " ".join(sentences)
+    answer = text_of(answer)
+    sections = [dict(s, points=[p if p.get("source") else dict(p, text=text_of(p["text"], s["heading"])) for p in s["points"]])
+                for s in sections]
+    return answer, sections, (SHORT_HISTORY if short_history else NEW_PRODUCTS) if changed else ""
+
+
+# ── completing the sections the owner asked for ────────────────────────────────
 
 def requested(question):
     """{"strength": 3, "problem": 3} for the sections the question asks a number of points for."""

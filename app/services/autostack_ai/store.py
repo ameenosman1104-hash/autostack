@@ -56,6 +56,13 @@ def _month_prefix(business_date):
 def usage_summary(tenant_id):
     conn = tenant_db.get_conn(tenant_id)
     try:
+        try:                                  # opening the AI page also deletes expired rows
+            if conn.execute("DELETE FROM ai_cache WHERE kind=? AND expires_at_utc <= ?", (REMOVED_KIND, _iso(_now()))).rowcount:
+                conn.commit()
+            else:
+                conn.rollback()
+        except Exception:
+            conn.rollback()
         today = shop_time.today_business_date(conn)
         return _usage(conn, today)
     finally:

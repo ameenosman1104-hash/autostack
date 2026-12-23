@@ -1432,6 +1432,8 @@ def test_removed_statements_leave_private_bounded_diagnostics(monkeypatch, reque
     assert len(store.removed_statements(tid)) == store.REMOVED_KEEP
     monkeypatch.setattr(shop_time, "utc_now", lambda: datetime(2027, 2, 1, tzinfo=timezone.utc))
     assert store.removed_statements(tid) == []
+    store.usage_summary(tid)                                                                  # opening the page deletes expired rows
+    assert _q(tid, "SELECT COUNT(*) FROM ai_cache WHERE kind='removed'")[0][0] == 0
     store.cache_put(tid, "x", "ask", {}, advisor.ASK_TTL)
     assert _q(tid, "SELECT COUNT(*) FROM ai_cache WHERE kind='removed'")[0][0] == 0            # and expired rows are deleted
     monkeypatch.setattr(store, "cache_put", lambda *a, **k: 1 / 0)
@@ -1447,3 +1449,60 @@ def test_completed_answer_reaches_the_page_and_the_cache(monkeypatch, request_ct
     assert points and all(p["source"] == "calculated" for p in points) and "9,999" not in json.dumps(first["sections"])
     again = advisor.ask(tid, "What should I order? Name three problems", "complete-00002", True)
     assert again["cached"] and again["sections"] == first["sections"]
+
+
+def test_one_items_amount_cannot_stand_for_a_total(request_ctx):
+    tid = _shop()
+    ctx = tools.ToolContext(tid)
+    results = advisor._run(ctx, [("business_review", {"period": "last_30"})])
+    data = {r["tool"]: r["data"] for r in results}
+    kept = lambda text: bool(advisor.verify(llm.Answer(**_answer(answer=text)), results)["answer"])
+    slow, debts = data["slow_stock"], data["debtor_summary"]
+    a, b = slow["items"]
+    pair = "Do not add more slow stock: %s at cost is tied up in the {} ({}) and {} ({}).".format(a["product"], a["code"], b["product"], b["code"])
+    assert kept(pair % slow["value_at_cost"])
+    assert not kept(pair % a["value_at_cost"]) and not kept(pair % b["value_at_cost"])
+    assert kept(f"{a['product']} ties up {a['value_at_cost']} at cost.")
+    largest = debts["largest_balances"][0]["balance"]
+    many = "Before committing, phone the largest overdue debtors to agree payment dates: %s was owed over 60 days in the latest debtor summary."
+    assert kept(many % debts["owed_over_60_days"]) and not kept(many % largest)
+    assert kept(f"Your largest debtor owes {largest}.") and kept(f"Of all debtors, the largest owes {largest}.")
+    profit = data["margin_estimate"]["estimated_gross_profit_on_products"]
+    assert kept("Estimated gross profit on products is R {:,.0f} in the last 30 days.".format(float(profit[2:].replace(",", ""))))
+    ctx.close()
+
+
+SLOW_ADVICE = ("Offer Falken as a fitted package to move slow stock.", "Do not buy more Falken.", "Reduce stock of Falken.",
+               "Falken has 35 in stock and has never sold; do not buy more.")
+OTHER_ADVICE = ("Phone your largest debtor and agree a payment date.", "The Bridgestone order can wait: 2 are in stock.",
+                "Offer wheel alignment with every tyre sale.", "Confirm actual demand before buying more Falken.")
+
+
+def test_slow_stock_advice_depends_on_confirming_demand_while_history_is_short():
+    named = advisor.FigureCheck(_small_shop(), advisor._identifiers(_small_shop()))._named
+
+    def run(text, short=True, new=()):
+        _a, sections, limit = advisor.findings.conditional([_section("What to do", text)], "", {"Falken", "Michelin"}, named, short, set(new))
+        return sections[0]["points"][0]["text"], limit
+    for text in SLOW_ADVICE:
+        out, limit = run(text)
+        assert "onfirm" in out and "actual demand and past sales" in out and "less than 90 days" in limit, out
+        assert run(text, short=False) == (text, "")                          # a full history proves it
+        out, limit = run(text, short=False, new={"Falken"})                  # but not for a product just added
+        assert "actual demand and past sales" in out and "added less than 90 days ago" in limit
+    for text in OTHER_ADVICE:
+        assert run(text) == (text, "")
+
+
+def test_short_history_condition_reaches_the_answer_and_the_priorities(monkeypatch, request_ctx):
+    tid = _shop()
+    _ai_on(monkeypatch, _order_mock(_answer(answer="Do not buy more slow stock.", sections=[_section("What to do", "Promote slow stock.")])))
+    monkeypatch.setattr(advisor, "history_days", lambda conn, today: 56)
+    result = advisor.ask(tid, "What should I order?", "history-00001", True)
+    assert result["answer"].startswith("If you confirm that actual demand and past sales are low: do not buy")
+    assert _texts(result)[0].startswith("If you confirm") and "less than 90 days" in result["missing_information"][0]
+    from app.services.autostack_ai import insights
+    overview = insights.build_overview(tid)
+    detail = lambda days: next(f["detail"] for f in insights.priorities({**overview, "history_days": days, "stock_alerts": [], "margins": {"below_cost_count": 0}})
+                               if f["kind"] == "slow_stock")
+    assert "confirm actual demand and earlier sales first" in detail(56) and "confirm" not in detail(200)

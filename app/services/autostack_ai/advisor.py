@@ -18,7 +18,7 @@ Safeguards:
 import json
 import logging
 import re
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from flask import url_for
@@ -30,6 +30,7 @@ from .insights import _history_days as history_days
 from .privacy import contains_sensitive, scrub, sensitive_terms
 from .tools import (PERIODS, REVIEW, TOOLS, ToolContext, ToolError, expand_review, openai_tool_definitions, plan_periods,
                     route, run_tool)
+from .tools import _label as product_label
 from .urgency import UrgencyCheck
 
 ASK_TTL = timedelta(hours=1)
@@ -306,6 +307,21 @@ def _worst_case(calls):
                                  config.max_output_tokens() + (config.plan_output_tokens() if calls > 1 else 0))
 
 
+def _unproven(ctx):
+    """(products in stock without a sale in 90 days, those of them that were added less than 90 days ago)."""
+    slow, new = set(), set()
+    for p in ctx.analysis["products"]:
+        if p["current_stock"] > 0 and set(p["flags"]) & {"NEVER_SOLD", "DORMANT"}:
+            name = product_label({"name": p["product_name"], "brand": p["brand"], "size": p["tyre_size"], "pattern": p["pattern"]})
+            slow.add(name)
+            try:
+                if "NEVER_SOLD" in p["flags"] and (ctx.today - date.fromisoformat(str(p.get("created_at"))[:10])).days < findings.MIN_HISTORY_DAYS:
+                    new.add(name)
+            except ValueError:
+                new.add(name)                      # date added unknown: its history is not proven either
+    return slow, new
+
+
 def _ai_result(ctx, parsed, results, question=""):
     """(result for the page, private diagnostics of the statements left out)."""
     if findings.requested(question):          # "three problems" are looked for in the whole business, not only in one tool
@@ -315,9 +331,15 @@ def _ai_result(ctx, parsed, results, question=""):
     checked = verify(parsed, results, Catalogue.load(ctx.conn), question, ctx.urgency)
     nothing_left = not checked["answer"] and not checked["sections"]
     calculated_answer, added = False, 0
+    days = history_days(ctx.conn, ctx.today)
+    slow, new = _unproven(ctx)
+    checked["answer"], checked["sections"], limit = findings.conditional(
+        checked["sections"], checked["answer"], slow, checked["named"], days < findings.MIN_HISTORY_DAYS, new)
+    if limit:
+        checked["missing_information"] = [limit] + checked["missing_information"][:1]
     try:
         checked["answer"], calculated_answer, checked["sections"], added = findings.complete(
-            question, checked["answer"], checked["sections"], results, history_days(ctx.conn, ctx.today), checked["passes"],
+            question, checked["answer"], checked["sections"], results, days, checked["passes"],
             checked["named"], checked["opening_removed"])
     except Exception as exc:                 # the verified AI answer stands without the additions
         logging.getLogger(__name__).warning("AI answer not completed: %s", type(exc).__name__)
