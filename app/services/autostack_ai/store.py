@@ -8,6 +8,7 @@ After the call the reservation is completed with the real token counts and cost 
 """
 import hashlib
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 
 from ... import tenant_db
@@ -182,6 +183,42 @@ def cache_put(tenant_id, key, kind, value, ttl):
         conn.execute("INSERT OR REPLACE INTO ai_cache (cache_key, kind, response_json, created_at_utc, expires_at_utc) "
                      "VALUES (?,?,?,?,?)", (key, kind, json.dumps(value), _iso(now), _iso(now + ttl)))
         conn.commit()
+    finally:
+        conn.close()
+
+
+# ── diagnostics ────────────────────────────────────────────────────────────────
+
+REMOVED_KIND = "removed"                 # rows of the cache table that hold no answer (see diagnostics.py)
+REMOVED_TTL = timedelta(days=30)
+REMOVED_KEEP = 50
+
+
+def record_removed(tenant_id, usage_id, entries):
+    """Keep why statements were left out. Best effort: a failure here must never cost the owner their answer."""
+    if not entries:
+        return
+    try:
+        cache_put(tenant_id, f"removed-{int(usage_id):012d}", REMOVED_KIND, entries, REMOVED_TTL)
+        conn = tenant_db.get_conn(tenant_id)
+        try:
+            conn.execute("DELETE FROM ai_cache WHERE kind=? AND cache_key NOT IN (SELECT cache_key FROM ai_cache WHERE kind=? "
+                         "ORDER BY cache_key DESC LIMIT ?)", (REMOVED_KIND, REMOVED_KIND, REMOVED_KEEP))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as exc:
+        logging.getLogger(__name__).warning("AI diagnostics not saved: %s", type(exc).__name__)
+
+
+def removed_statements(tenant_id):
+    """This shop's unexpired records, newest first. For support only: no page or API returns them."""
+    conn = tenant_db.get_conn(tenant_id)
+    try:
+        return [{"usage_id": int(key.rsplit("-", 1)[1]), "created_at_utc": created, "statements": json.loads(body)}
+                for key, created, body in conn.execute(
+                    "SELECT cache_key, created_at_utc, response_json FROM ai_cache WHERE kind=? AND expires_at_utc > ? "
+                    "ORDER BY cache_key DESC", (REMOVED_KIND, _iso(_now())))]
     finally:
         conn.close()
 

@@ -448,14 +448,16 @@
     head.appendChild(tag); answer.appendChild(head);
     if (result.cached) answer.appendChild(el('div', 'ai-sub', 'Answered from cache (no AI charge). Your figures have not changed since.'));
     if (result.notice) answer.appendChild(el('div', 'ai-notice', result.notice));
-    if (result.answer) answer.appendChild(el('p', 'mb-1', result.answer));
+    const added = () => el('span', 'ai-tag ai-tag-calc ms-2', 'Calculated by AutoStack');
+    if (result.answer) { const p = el('p', 'mb-1', result.answer); if (result.answer_source === 'calculated') p.appendChild(added()); answer.appendChild(p); }
     (result.sections || []).forEach(s => {
       const h = el('h6', null, s.heading); answer.appendChild(h);
-      const same = s.points.every(p => p.kind === s.points[0].kind);
+      const same = s.points.length > 0 && s.points.every(p => p.kind === s.points[0].kind);
       if (same) h.appendChild(kindTag(s.points[0].kind));
       const ul = el('ul');
-      s.points.forEach(p => { const li = el('li', null, p.text); if (!same) li.appendChild(kindTag(p.kind)); ul.appendChild(li); });
+      s.points.forEach(p => { const li = el('li', null, p.text); if (!same) li.appendChild(kindTag(p.kind)); if (p.source === 'calculated') li.appendChild(added()); ul.appendChild(li); });
       answer.appendChild(ul);
+      if (s.note) answer.appendChild(el('p', 'ai-sub', s.note));
     });
     if ((result.purchasing || []).length) {
       answer.appendChild(el('h6', null, 'Purchasing urgency (calculated)'));

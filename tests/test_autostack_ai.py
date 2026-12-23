@@ -1264,3 +1264,186 @@ def test_every_paid_answer_is_charged_to_the_budget(monkeypatch, request_ctx, ki
     finally:
         conn.close()
     assert usage["cost_micro_usd"] == row[5] and usage["month_calls"] == len(paid)
+
+
+# ── reliability of the checks, calculated additions and diagnostics ────────────
+
+def _tool(name, data, **arguments):
+    return {"ref": "T", "tool": name, "arguments": arguments, "data": data, "display": [], "notes": []}
+
+
+def _small_shop():
+    """The figures of a young shop: several products share one name and one early sale is the only comparison."""
+    month = {"period": "month"}
+    slow = [("Falken", "T-8", 35, "R 34,300.00"), ("Michelin", "T-1", 24, "R 30,000.00")]
+    return [
+        _tool("sales_summary", {"compared_with": "the same days of November (2026-11-01 to 2026-11-23)", "sales": "R 15,000.00",
+                                "previous_sales": "R 200.00", "sales_change_pct": 7400.0, "invoices": 9, "previous_invoices": 1,
+                                "units_sold": 4.0, "comparison_warning": "very low base"}, **month),
+        _tool("cash_flow", {"money_received": "R 13,350.00", "previous_money_received": "R 200.00", "debtor_payments": "R 750.00",
+                            "credit_sales_not_yet_paid": "R 2,400.00", "credit_minus_collected": "R 1,650.00"}, **month),
+        _tool("top_sellers", {"items": [{"rank": 1, "item": "Bridgestone", "code": "T-14", "units": 2.0, "revenue": "R 8,000.00"},
+                                        {"rank": 2, "item": "Continental", "code": "T-4", "units": 2.0, "revenue": "R 4,000.00"}]}, by="product", **month),
+        _tool("stock_alerts", {"below_reorder_level": 1, "at_reorder_level": 1, "items": [
+            {"product": "Bridgestone", "code": "T-14", "state": "below reorder", "purchase_urgency": metrics.CAN_WAIT, "in_stock": 2.0,
+             "reorder_level": 5.0, "sold_last_30_days": 2.0, "sold_last_90_days": 2.0, "days_of_stock_left": 30.0},
+            {"product": "Michelin", "code": "T-19", "state": "at reorder", "purchase_urgency": metrics.INSUFFICIENT, "in_stock": 5.0,
+             "reorder_level": 5.0, "sold_last_30_days": 0.0, "sold_last_90_days": 0.0, "days_of_stock_left": None}]}),
+        _tool("slow_stock", {"products": 18, "value_at_cost": "R 398,240.00", "products_without_cost": 0, "items": [
+            {"product": n, "code": c, "in_stock": float(q), "value_at_cost": v, "days_since_last_sale": None, "never_sold": True}
+            for n, c, q, v in slow]}),
+        _tool("debtor_summary", {"outstanding": "R 1,000.00", "debtors": 2, "owed_over_60_days": "R 0.00", "debtors_over_60_days": 0,
+                                 "oldest_debt_days": 7})]
+
+
+def _kept(text, heading="Three problems", results=None):
+    out = advisor.verify(llm.Answer(**_answer(answer="", sections=[_section(heading, text)])), results or _small_shop())
+    return bool(out["sections"])
+
+
+@pytest.mark.parametrize("text", [
+    "Sales were R 15,000 this month from 9 invoices.", "R 15,000 came from 9 sales this month.",
+    "The previous comparison period had only R 200 from 1 sale.",
+    "R 398,240 at cost is tied up in 18 products with no sale in 90 days.", "Slow stock ties up R 398,240 at cost across 18 products.",
+    "R 398,240 is tied up in 18 products that have not sold in 90 days.", "You have 18 products with no sale in 90 days, worth R 398,240 at cost.",
+    "Sales were R 15,000 and money received is R 13,350, while R 398,240 at cost is tied up in 18 products with no sale in 90 days.",
+    "The +7400% sales change comes from a very low base of R 200 and is not normal growth.",
+    "Bridgestone is below its reorder level with 2 in stock against 5.",
+    "Michelin has 5 in stock at its reorder level of 5, with no sales in 90 days.", "Only 4 product units sold this month."])
+def test_true_statements_in_everyday_wording_are_kept(text):
+    assert _kept(text)
+
+
+@pytest.mark.parametrize("text", [
+    # the other period's count, or another measure's
+    "Sales were R 15,000 this month from 1 invoice.", "Sales were R 200 this month from 9 invoices.",
+    "Sales were R 200 in the same days of November from 9 sales.", "R 15,000 came from 4 sales this month.",
+    "Sales were R 15,000 this month from 18 invoices.", "Sales grew from a base of R 15,000.",
+    # a wrong count or meaning for slow stock
+    "R 398,240 is tied up in 21 products with no sale in 90 days.", "You have 18 products in stock, including slow stock.",
+    "R 34,300 is tied up in 18 products with no sale in 90 days.", "18 products are below their reorder level.",
+    # swapped stock and reorder figures, another product's, or another product with the same name
+    "Bridgestone is below its reorder level with 5 in stock against 2.", "Falken is below its reorder level with 35 in stock against 5.",
+    "Michelin has 2 in stock at its reorder level of 5.", "Michelin has 24 in stock against a reorder level of 5.",
+    "Michelin has 5 in stock worth R 30,000 at cost.", "Only 2 product units sold this month.", "Only 4 products sold this month."])
+def test_wrong_figures_in_the_same_wording_are_still_removed(text):
+    assert not _kept(text)
+
+
+def test_an_amount_cannot_pass_as_another_measure_or_another_products(request_ctx):
+    """Whole-shop amounts used to pass as one product's cost ("Order 34 valves; estimated cost R <slow stock>")."""
+    tid = _shop()
+    ctx = tools.ToolContext(tid)
+    results = advisor._run(ctx, [("business_review", {"period": "last_30"})])
+    data = {r["tool"]: r["data"] for r in results}
+    order = next(i for i in data["purchase_suggestions"]["items"] if i.get("order_quantity"))
+    slow = data["slow_stock"]
+    item = slow["items"][0]
+    amounts = {v for r in results for x in [r["data"], *(i for l in r["data"].values() if isinstance(l, list) for i in l)]
+               for v in x.values() if isinstance(v, str) and re.fullmatch(r"R [\d,]+\.\d\d", v)}
+    status = {r["product"]: r["purchase_urgency"] for r in data["purchase_suggestions"]["items"]}
+    cases = [("Order {} {} now; estimated cost {}.".format(order["order_quantity"], order["product"], "%s"), order["estimated_cost"]),
+             (order["product"] + ": the suggested order is " + str(order["order_quantity"]) + " tyres at an estimated cost of %s.", order["estimated_cost"]),
+             (item["product"] + " ties up %s at cost and has never sold.", item["value_at_cost"]),
+             ("Slow stock ties up %s at cost across " + str(slow["products"]) + " products.", slow["value_at_cost"])]
+    assert status[order["product"]] == metrics.ORDER_NOW
+    for text, true in cases:
+        kept = {a for a in amounts if advisor.verify(llm.Answer(**_answer(answer=text % a)), results, urgency=status)["answer"]}
+        assert kept == {true}, text
+    ctx.close()
+
+
+THREE = "Tell me three things I am doing well, three problems I have, and what I should do to improve."
+
+
+def _complete(question, sections, results, history=56, answer="", opening_removed=False):
+    parsed = llm.Answer(**_answer(answer=answer, sections=sections))
+    status = {r["product"]: r["purchase_urgency"] for x in results for r in x["data"].get("items") or [] if "purchase_urgency" in r}
+    checked = advisor.verify(parsed, results, question=question, urgency=status)
+    return advisor.findings.complete(question, checked["answer"], checked["sections"], results, history, checked["passes"],
+                                     checked["named"], opening_removed or checked["opening_removed"])
+
+
+def test_requested_numbers_are_read_from_the_question():
+    ask = advisor.findings.requested
+    assert ask(THREE) == {"strength": 3, "problem": 3}
+    assert ask("Give me two strengths and 4 main problems") == {"strength": 2, "problem": 4}
+    assert ask("What are my top 5 weaknesses?") == {"problem": 5}
+    for other in ("What should I order this week?", "Give me three actions for the next 7 days", "Which three products sell well?", "", None):
+        assert ask(other) == {}, other
+
+
+def test_short_section_is_completed_from_calculated_findings_without_inventing_any():
+    results = _small_shop()
+    sections = [_section("Three things going well", "Bridgestone brought in R 8,000 this month."),
+                _section("Three problems", "Credit sales are R 2,400 this month, while debtor payments are R 750.", "Rent costs R 9,999 a month."),
+                _section("What to do", "Offer Falken with fitment.")]
+    answer, calculated, out, added = _complete(THREE, sections, results, answer="Here are three strengths and three problems.")
+    good, problems, actions = out
+    assert [p.get("source") for p in problems["points"]] == [None, "calculated"]
+    text = problems["points"][1]["text"]
+    assert "R 398,240 at cost is tied up in 18 products" in text and "less than 90 days of sales history" in text and "does not prove" in text
+    assert problems["note"].startswith("Only 2 problems could be confirmed")
+    assert "9,999" not in json.dumps(out) and actions["points"][0]["text"] == "Offer Falken with fitment."
+    assert added == 1 and good["note"].startswith("Only 1 strength") and "overdue" not in json.dumps(out).lower()
+    assert calculated and answer == "Sales were R 15,000 this month from 9 invoices."       # "three problems" was no longer true
+    # A subject already covered is not repeated, and a question without numbers is left alone.
+    covered = [_section("Problems", "Slow stock ties up R 398,240 at cost across 18 products.", "New credit sales were R 2,400 this month.")]
+    _a, _c, out, added = _complete("Name three problems", covered, results)
+    assert added == 0 and len(out) == 1 and out[0]["heading"] == "Problems" and len(out[0]["points"]) == 2
+    assert _complete("What are my problems?", covered[:1], results)[3] == 0
+
+
+def test_every_calculated_addition_passes_the_same_checks(request_ctx):
+    tid = _shop()
+    for period in ("month", "last_month", "last_30", "last_90", "week", "today"):
+        ctx = tools.ToolContext(tid)
+        results = advisor._run(ctx, [("business_review", {"period": period})])
+        checked = advisor.verify(llm.Answer(**_answer(answer="")), results, advisor.Catalogue.load(ctx.conn), urgency=ctx.urgency)
+        for kind in ("strength", "problem"):
+            for _subject, _product, _kind, text in advisor.findings.candidates(kind, results, 121):
+                assert checked["passes"](text, kind + "s"), text
+                assert "overdue" not in text.lower() and not re.search(r"Debtor \d", text)
+                # and the same sentence with any single figure changed does not
+                for m in re.finditer(r"R [\d,]*\d|\b\d+(?= (?:in stock|sold|products?\b))", text):
+                    wrong = text[:m.start()] + ("R 1,234,567" if m.group(0)[0] == "R" else "777") + text[m.end():]
+                    assert not checked["passes"](wrong, kind + "s"), wrong
+        ctx.close()
+
+
+def test_removed_statements_leave_private_bounded_diagnostics(monkeypatch, request_ctx):
+    tid = _shop()
+    other = _empty_shop()
+    secret = "Zebulon Quixote on 082 999 0001 (zq@fake.test, key sk-proj-Abc123) owes R 54,321 for the Falken 205/55R16."
+    mock = _order_mock(_answer(answer=f"{secret} Order the Continental."))
+    _ai_on(monkeypatch, mock)
+    result = advisor.ask(tid, "What should I order?", "diagnose-00001", True)
+    assert result["verification"]["removed"] >= 1
+    assert "refused" not in json.dumps(result) and "shape" not in json.dumps(result)          # never sent to the page
+    records = store.removed_statements(tid)
+    entry = records[0]["statements"][0]
+    assert entry["check"] in ("figures", "names") and entry["rule"] and entry["part"] == "opening" and "owes #" in entry["shape"]
+    raw = json.dumps(records)
+    for private in ("Zebulon", "Quixote", "082", "999", "0001", "fake", "sk-", "Abc", "54", "321", "Falken", "205", "55R16"):
+        assert private not in raw.replace(records[0]["created_at_utc"], ""), private
+    assert store.removed_statements(other) == []                                              # the shop's own database only
+    for i in range(1000, 1060):
+        store.record_removed(tid, i, [entry])
+    assert len(store.removed_statements(tid)) == store.REMOVED_KEEP
+    monkeypatch.setattr(shop_time, "utc_now", lambda: datetime(2027, 2, 1, tzinfo=timezone.utc))
+    assert store.removed_statements(tid) == []
+    store.cache_put(tid, "x", "ask", {}, advisor.ASK_TTL)
+    assert _q(tid, "SELECT COUNT(*) FROM ai_cache WHERE kind='removed'")[0][0] == 0            # and expired rows are deleted
+    monkeypatch.setattr(store, "cache_put", lambda *a, **k: 1 / 0)
+    store.record_removed(tid, 1, [entry])                                                     # never costs the owner the answer
+
+
+def test_completed_answer_reaches_the_page_and_the_cache(monkeypatch, request_ctx):
+    tid = _shop()
+    mock = _order_mock(_answer(answer="Here are three problems.", sections=[_section("Three problems", "Rent costs R 9,999 a month.")]))
+    _ai_on(monkeypatch, mock)
+    first = advisor.ask(tid, "What should I order? Name three problems", "complete-00001", True)
+    points = [p for s in first["sections"] for p in s["points"]]
+    assert points and all(p["source"] == "calculated" for p in points) and "9,999" not in json.dumps(first["sections"])
+    again = advisor.ask(tid, "What should I order? Name three problems", "complete-00002", True)
+    assert again["cached"] and again["sections"] == first["sections"]

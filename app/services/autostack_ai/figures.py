@@ -36,7 +36,7 @@ MEANING = {
     "order_quantity": r"order|\bbuy|purchas|restock|replenish|suggest", "daily_demand": r"a day|per day|daily",
     "lead_time_days": r"lead|deliver|supplier|arriv", "estimated_cost": _COST, "estimated_total_cost": _COST,
     "products_to_order": r"order|\bbuy|purchas|restock", "total_units": r"order|\bbuy|purchas|restock",
-    "cover_days": r"cover", "safety_stock_days": r"safety|buffer", "value_at_cost": r"stock|\bt(?:ie[sd]?|ying)\b|cost|value|worth", "products": r"slow|not sold|no sale|not sell",
+    "cover_days": r"cover", "safety_stock_days": r"safety|buffer", "value_at_cost": r"stock|\bt(?:ie[sd]?|ying)\b|cost|value|worth", "products": r"slow|not sold|no (?:\w+ )?sales?\b|not sell",
     "days_since_last_sale": r"since|\bnone\b.*\bsold\b|never sold|\bno (?:\w+ )?sales?\b|last sale|last sold|not sold|no sale|without a sale|ago",
     "value_at_last_cost": r"stock|\bt(?:ie[sd]?|ying)\b|cost|value|worth", "retail_value": r"retail|selling price",
     "outstanding": _OWED, "debtors": r"debt|\bow(?:e|es|ed|ing)\b|account|customer", "owed_over_60_days": _OWED,
@@ -56,6 +56,7 @@ MEANING = {
 # Similar measures are told apart by words that must, or must not, stand in the figure's own clause.
 REQUIRE = {
     "revenue_coverage_pct": r"cover|cost",
+    "tyre_and_product_revenue": r"revenue|sales?\b|\bsold\b|turnover|takings|income|brought|earn|made|generat|contribut",
     "sales_difference": r"\bup\b|\bdown\b|more|less|higher|lower|increas|decreas|differ|drop|rose|fell|grew",
     "credit_minus_collected": r"more|than|exceed|gap|differ|minus|net", "owed_over_60_days": r"60|\bold|aged|overdue",
     "debtors_over_60_days": r"60|\bold|aged", "oldest_debt_days": r"oldest", "average_days_to_pay": r"average|to pay",
@@ -66,15 +67,32 @@ REQUIRE = {
 _OTHER_SALES = r"service|fitment|alignment|average|credit sales?|(?:on|in) credit|discount|tyre and product|product revenue|tyres and products"
 FORBID = {
     "sales": _OTHER_SALES + r"|debt|\bow(?:e|es|ed|ing)\b|receiv", "sales_difference": _OTHER_SALES, "sales_change_pct": _OTHER_SALES,
-    "invoices": r"units|tyres", "units_sold": r"invoice", "tyre_and_product_revenue": r"\bservices?\b|average",
-    "service_revenue": r"average|tyre and product", "outstanding": r"\b60\b|\b90\b|\bold(?:er|est)?\b|aged|largest|biggest|debtor \d",
+    "invoices": r"units|tyres", "units_sold": r"invoice", "tyre_and_product_revenue": r"\bservices?\b|average|profit|margin",
+    "revenue": r"\bcredit\b", "owed_over_60_days": r"largest|biggest|debtor \d|\bwhose\b",
+    "service_revenue": r"average|tyre and product", "outstanding": r"\b60\b|\b90\b|\bold(?:er|est)?\b|aged|largest|biggest|debtor \d|\bwhose\b",
     "debtors": r"\b60\b|\b90\b|\bold(?:er|est)?\b|aged", "money_received": r"debtor|\bcard\b|\beft\b|credit",
-    "cash": r"receiv|cash flow", "debtor_payments": r"at (?:the )?(?:sale|till)|unpaid|not (?:yet )?paid|credit",
-    "collected_this_month": r"at (?:the )?(?:sale|till)|unpaid|not (?:yet )?paid|credit", "paid_at_sale": r"debtor|not yet paid|credit", "credit_sales": r"collected|debtor payment",
+    "cash": r"receiv|cash flow", "debtor_payments": r"at (?:the )?(?:sale|till)|unpaid|not (?:yet )?paid|credit|\bold\b|aged|\bow(?:e|es|ed|ing)\b",
+    "collected_this_month": r"at (?:the )?(?:sale|till)|unpaid|not (?:yet )?paid|credit|\bold\b|aged|\bow(?:e|es|ed|ing)\b", "paid_at_sale": r"debtor|not yet paid|credit", "credit_sales": r"collected|debtor payment",
     "products_in_stock": r"no cost|without|missing", "units_in_stock": r"no cost|without|missing",
     "in_stock": r"reorder|(?<!never )(?<!not )\bsold\b|\border\b", "order_quantity": r"in stock|\bsold\b", "retail_value": r"\bcost\b",
-    "value_at_last_cost": r"selling price|retail", "last_cost": r"\bsell", "selling_price": r"\bcost\b(?! less)",
+    "value_at_last_cost": r"selling price|retail", "last_cost": r"\bsell|\bpriced\b", "selling_price": r"\bcost\b(?! less)",
 }
+# An amount called a cost, or money held in stock, can only be one of these; and an order's cost is not the value of
+# the stock that is there.
+STOCK_VALUES = {"value_at_cost", "value_at_last_cost"}
+ORDER_COSTS = {"estimated_cost", "estimated_total_cost"}
+COSTS = STOCK_VALUES | ORDER_COSTS | {"last_cost", "latest_cost", "cheapest_cost", "dearest_cost", "question"}
+COST_WORDS = re.compile(r"\bt(?:ie[sd]?|ying)\b(?: \w+)? ?up\b|\bat (?:\w+ )?cost\b|\bcosts?\b(?! price)|\bpriced\b", re.I)
+COST_LABEL = re.compile(r"\bcosts?(?: value)?(?: (?:of|is|an?|estimated|about))*\s*$", re.I)
+OTHER_MONEY = re.compile(r"revenue|sales?\b|turnover|profit|margin|receiv|\bow(?:e|es|ed|ing)\b|debt|\bcash\b|collected|discount", re.I)
+HELD_WORDS = re.compile(r"\bt(?:ie[sd]?|ying)\b|\bslow\b|unsold|never sold|\bno (?:\w+ )?sales?\b", re.I)
+ORDER_WORDS = re.compile(r"(?<!re)(?<!re-)\border(?:s|ed|ing)?\b|estimated (?:\w+ )?cost|suggest", re.I)
+# Whole-shop amounts: beside a product's name they need words that say they cover more than that product.
+SHOP_AMOUNTS = STOCK_VALUES | {"estimated_total_cost", "tyre_and_product_revenue", "retail_value"}
+SHOP_WORDS = re.compile(r"\bproducts\b|\bslow(?:[- ]moving)? stock\b|\bstock (?:value|investment)\b|\btotal|\ball\b(?!-)|altogether|together|combined|overall", re.I)
+OF_THE = re.compile(r"^\s*of (?:the|your)\s*$", re.I)
+SEVERAL = re.compile(r"\b(?:\d+|the|these|those|slow|your)(?: [\w-]+)? products\b", re.I)
+THIS_TYRE = re.compile(r"\b(?:this|that|the|these|those) tyres?\b", re.I)
 TOTALS = {"estimated_total_cost", "total_units", "products_to_order", "value_at_cost", "products", "sales", "units_sold",
           "invoices", "outstanding"}
 TOTAL_WORDS = re.compile(r"\btotal|\ball\b(?!-)|altogether|together|combined|overall", re.I)
@@ -83,17 +101,26 @@ ESTIMATES = {"order_quantity", "daily_demand", "days_of_stock_left", "products_t
              "margin_pct"}
 # Words that clearly name another measure: beside a figure they override the rest of the sentence.
 STRONG = re.compile(r"\bsales\b|revenue|turnover|\bow(?:e|es|ed|ing)\b|outstanding|receiv|profit|margin|in stock|"
-                    r"reorder|discount|\border\b|\bcredit\b|\bservices?\b|average|\bdebt|tyre and product|\bsold\b|invoice", re.I)
+                    r"reorder|discount|suggested purchases?|\border\b|\bcredit\b|\bservices?\b|average|\bdebt|tyre and product|\bsold\b|invoice", re.I)
 DAY_FIELDS = {"safety_stock_days", "days_of_stock_left", "lead_time_days", "cover_days", "days_since_last_sale", "oldest_debt_days",
               "age_days", "average_days_to_pay"}
 CHANGES = {"sales_change_pct", "sales_difference", "average_sale_change_pct", "money_received_change_pct", "change_pct"}
 SKIP = {"rank", "physical_products", "services_excluded", "paid_debts_counted", "products_with_purchase_history"}
 
+# Why a figure was refused, from the first test to the last (see _described).
+RULES = ("count_wording", "measure_wording", "other_measure", "total_not_product", "product", "debtor", "debt_age",
+         "earlier_period", "direction", "sales_window", "period")
+
 UP = re.compile(r"\b(?:up|rose|risen|grew|grown|growth|increas\w*|higher|above|more)\b", re.I)
 DOWN = re.compile(r"\b(?:down|fell|fallen|drop\w*|decreas\w*|declin\w*|lower|below|less|fewer)\b", re.I)
-EARLIER_BEFORE = re.compile(r"(?:compared (?:with|to)|versus|\bvs\.?|against|\bfrom|\bthan)(?:\s+(?:only|just|about|the|previous\w*))*\s*$"
+EARLIER_BEFORE = re.compile(r"(?:compared (?:with|to)|versus|\bvs\.?|against|\bfrom|\bthan)(?:\s+(?:only|just|about|the|previous\w*))*\s*$|\bbase of(?:\s+(?:only|just|about))*\s*$"
                             r"|(?:previous|earlier|prior|same days|comparison (?:period|month|days?))[^,;]*$|\b(?:january|february|march|april|may|june|july|august|september|october|november|"
                             r"december)['’]s(?:\s+(?:only|just))?\s*$", re.I)
+# "R 15,000 from 9 invoices": the invoices the amount came from, not an earlier period.
+SOURCE_BEFORE = re.compile(r"\bfrom(?:\s+(?:only|just|about))*\s*$", re.I)
+SOURCE_AFTER = re.compile(r"\s*(?:\w+\s+)?(?:invoices?|sales?|transactions?)\b", re.I)
+IN_STOCK_AFTER = re.compile(r"\s*(?:(?:units?|tyres?)\s+)?(?:in stock|on hand)\b", re.I)
+AGAINST = re.compile(r"\bagainst(?:\s+(?:only|just|about|a|its|the))*\s*$", re.I)
 EARLIER_AFTER = re.compile(r"previous|\bprior\b|\bbefore\b|earlier|same days|\blast (?:week|month)\b|comparison", re.I)
 PERIOD_WORDS = {"today": r"\btoday\b(?!['’]s)", "week": r"\bthis week\b", "month": r"\bthis month\b",
                 "last_30": r"\b(?:last|past) (?:30|thirty) days\b|\b30-day\b",
@@ -133,20 +160,22 @@ CUES = {
     "slow": r"\bnone (?:has |have |was |were )?(?:been )?sold|\b(?:never|not|hasn't|haven't)(?: been)? (?:sold|selling)|\bno (?:\w+ )?sales?\b|\bslow\b|without a sale",
     "sold": r"(?<!never )(?<!not )(?<!not been )(?<!none has )(?<!none have )(?<!none )(?<!no )\b(?:sold|sell|sells|selling|sales?|moved|invoices?|transactions?|jobs?|services|alignments|repairs|fitments|recorded)\b",
     "out": r"\bout of stock\b", "short": r"\b(?:below|short)\b", "reorder": r"\b(?:reorder|minimum)\b",
-    "stock": r"\b(?:offer(?:ing)?|clear|move|promot\w+)\b|(?<!out of )(?<!slow )\bt(?:ie[sd]?|ying) up\b|(?<!out of )(?<!slow )\b(?:in stock|stock of|on hand|left|remain\w*|hold\w*|stock)\b(?! level)|\bha(?:ve|s)\b(?! (?:not|never|been|sold|had|no)\b)",
+    "stock": r"\b(?:offer(?:ing)?|clear|move|promot\w+)\b|(?<!out of )(?<!slow )\b(?:in stock|stock of|on hand|left|remain\w*|hold\w*|stock)\b(?! level)",
+    # Says that something is held, not whether it sells: of a number of products, the rest of the sentence decides.
+    "held": r"(?<!out of )(?<!slow )\bt(?:ie[sd]?|ying) up\b|\bha(?:ve|s)\b(?! (?:not|never|been|sold|had|no)\b)",
     "cost": r"\b(?:no|without|missing)(?: a| any)?(?: recorded| purchase)? cost", "debt": r"\bow(?:e|es|ed|ing)\b|\bdebt\w*",
     "rate": r"\ba day\b|\bper day\b|\bdaily\b",
 }
 CUES = {k: re.compile(v, re.I) for k, v in CUES.items()}
 COUNT_CUE = {"order_quantity": {"order"}, "total_units": {"order"}, "products_to_order": {"order"},
              "units_sold": {"sold"}, "units": {"sold"}, "sold_last_30_days": {"sold"}, "sold_last_90_days": {"sold"},
-             "invoices": {"sold"}, "in_stock": {"stock", "slow"}, "units_in_stock": {"stock"}, "products_in_stock": {"stock"},
+             "invoices": {"sold"}, "in_stock": {"stock", "slow", "held"}, "units_in_stock": {"stock", "held"}, "products_in_stock": {"stock", "held"},
              "reorder_level": {"reorder"}, "below_reorder_level": {"short", "reorder"}, "at_reorder_level": {"reorder"},
              "shortage": {"short"}, "out_of_stock": {"out"}, "products_without_cost": {"cost"}, "units_without_cost": {"cost"},
              "debtors": {"debt"}, "debtors_over_60_days": {"debt"}, "products": {"slow"}, "daily_demand": {"rate"}}
 PRODUCT_COUNTS = {"products_to_order", "products_in_stock", "below_reorder_level", "at_reorder_level", "out_of_stock",
                   "products_without_cost", "products"}
-NOUN = re.compile(r"\b(?:(?P<product>(?:tyre )?products?|product lines?|lines?|models?)|(?P<unit>units?|tyres?)|"
+NOUN = re.compile(r"\b(?:(?P<product>(?:tyre )?products?(?!\s+(?:units?|tyres?)\b)|product lines?|lines?|models?)|(?P<unit>units?|tyres?)|"
                   r"(?P<invoice>invoices?|sales?|transactions?)|(?P<debtor>debtors?|customers?|accounts?|people|debts?))\b", re.I)
 _ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
 _TENS = dict(zip("twenty thirty forty fifty sixty seventy eighty ninety".split(), range(20, 100, 10)))
@@ -179,6 +208,7 @@ class Fact:
     period: str = ""
     previous: bool = False
     members: tuple = ()    # for a total: every product it covers, when the data lists them all
+    code: str = ""         # tells products with the same name apart
     needs: str = ""        # extra wording that ties the figure to its row (a debt's age band or debtor number)
 
 
@@ -231,6 +261,7 @@ class Place:
     text: str
     context: str
     since: str             # everything after the previous figure, across clauses
+    prior: object = None   # the fact the previous figure was matched to
 
     def nearest(self, find, context_first=False):
         """The first non-empty find() going from the clause back through the sentence, then forward, then context
@@ -245,7 +276,9 @@ class Place:
 
 class FigureCheck:
     def __init__(self, results, identifiers=(), question=""):
-        self.facts, self.owners = [], {}
+        self.facts, self.owners, self.failure = [], {}, {}
+        self.services = {str(x.get("item")) for r in results if (r.get("arguments") or {}).get("by") == "service"
+                         for x in r["data"].get("items") or []}
         self.dates = set(ISO.findall(str([r["data"] for r in results])))
         self.points = set(re.findall(r"(\d{1,2}) points", str([r.get("notes") for r in results])))
         names = set(identifiers)
@@ -275,11 +308,12 @@ class FigureCheck:
                         needs = r"\bover 90\b" if "Over" in str(row.get("age")) else rf"\b{low.group(0) if low else '-'}\s?(?:-|–|to)"
                     for f, v in row.items():
                         fact = _fact(f, v, owner, period)
+                        fact = replace(fact, code=str(row.get("code") or "")) if fact else None
                         self._add(replace(fact, needs=needs) if fact and needs else fact)
                     if row.get("reorder_level") and isinstance(row.get("in_stock"), (int, float)):
                         short = row["reorder_level"] - row["in_stock"]
                         if short > 0:
-                            self._add(Fact("shortage", "count", Decimal(str(short)), owner))
+                            self._add(Fact("shortage", "count", Decimal(str(short)), owner, code=str(row.get("code") or "")))
         for m in FIGURE.finditer(str(question)):
             if m.group("rand") and not m.group("scale"):
                 self._add(Fact("question", "rand", _decimal(m.group("rv"))))
@@ -333,6 +367,7 @@ class FigureCheck:
         `context` is the text just before it (heading or previous sentence), used only to know which product or
         measure a short sentence continues.
         """
+        self.failure = {}
         text = re.sub(r"(\d)\s?per\s?cent\b", r"\1%", text, flags=re.I)
         text = re.sub(r"(\d) estimated days\b", r"\1 days", text, flags=re.I)
         text = re.sub(r"\bsets? of (?:four|4)\b", "set", text, flags=re.I)
@@ -355,33 +390,50 @@ class FigureCheck:
                       or not masked[m.end():m.end() + 1].isdigit() for p in (m.start(),)] + [len(masked)]
         found = list(FIGURE.finditer(masked))
         if found and NET.search(text) and not NET_DENIED.search(text):
+            self.failure = {"rule": "net_profit", "measure": ""}
             return False, False        # AutoStack holds no expenses, so no net profit figure can be right
+        prior, rows = None, {}
         for i, m in enumerate(found):
             start = max(c for c in cuts if c <= m.start())
             end = min((c for c in cuts if c >= m.end()), default=len(masked))
+            if m.group("plain") and re.fullmatch(r"\s*(?:\w+\s+)?products?\s*", text[m.end():end], re.I) and text[end:end + 5].lower() == "with ":
+                end = min((c for c in cuts if c > end), default=len(masked))       # "18 products with no sale": one phrase
             if NET.search(text[start:end]):
+                self.failure = {"rule": "net_profit", "measure": ""}
                 return False, False
             before = text[max(start, found[i - 1].end() if i else 0):m.start()]
             after = text[m.end():min(end, found[i + 1].start() if i + 1 < len(found) else len(text))]
-            fact = self._match(m, Place(text[start:end], before, after, text[:start], text[end:], text, context,
-                                         text[found[i - 1].end() if i else 0:m.start()]))
-            if fact is None:
+            facts = self._match(m, Place(text[start:end], before, after, text[:start], text[end:], text, context,
+                                         text[found[i - 1].end() if i else 0:m.start()], prior))
+            if not facts:
                 return False, False
+            fact = prior = facts[0]
+            # Two products may share a name: the figures of one sentence must fit the same one of them.
+            codes = {f.code for f in facts if f.owner == fact.owner}
+            if fact.owner and "" not in codes:
+                rows[fact.owner] = rows.get(fact.owner, codes) & codes
+                if not rows[fact.owner]:
+                    self.failure = {"rule": "same_name_products", "measure": fact.field}
+                    return False, False
             estimate = estimate or fact.field in ESTIMATES
             rest = rest[:m.start()] + blank(m) + rest[m.end():]
         if re.search(r"[£$€%\d]|\b(?:rand|rands|zar|cents|dollars|percent)\b", rest, re.I):
+            self.failure = {"rule": "unread_number", "measure": ""}
             return False, False
         return True, estimate
 
     def _match(self, m, place):
+        """Every calculated value that proves this figure; when none does, self.failure says why."""
         if m.group("scale"):
-            return None
+            self.failure = {"rule": "rounded_amount", "measure": "rand"}
+            return []
         if m.group("rand"):
             kind, value = "rand", _decimal(m.group("rv"))
         elif m.group("pct"):
             kind, value = "pct", _decimal(m.group("pv"))
         else:
             kind, value = ("days" if m.group("days") else "count"), _decimal(m.group("plain"))
+        failed, proven = [], []
         for fact in self.facts:
             target = abs(fact.value)
             if fact.kind != kind or value is None:
@@ -389,9 +441,16 @@ class FigureCheck:
             if value != target and not (kind in ("rand", "pct") and value == value.to_integral_value()
                                         and value == target.quantize(Decimal(1), ROUND_HALF_UP)):
                 continue
-            if self._described(fact, place):
-                return fact
-        return None
+            rule = self._described(fact, place)
+            if not rule:
+                proven.append(fact)
+                continue
+            failed.append((RULES.index(rule), rule, fact.field))
+        if proven:
+            return proven
+        # The fact that came closest explains the rejection best.
+        self.failure = {"rule": max(failed)[1], "measure": max(failed)[2]} if failed else {"rule": "value_not_found", "measure": kind}
+        return []
 
     def _counts(self, fact, place):
         """Whether a count's nearest cue word and its noun both belong to this measure."""
@@ -405,67 +464,109 @@ class FigureCheck:
         # "5 products to order" must say products: 5 is not how many of one product to order.
         if fact.field in PRODUCT_COUNTS and not re.search(r"\bproducts?\b|\blines?\b", place.clause + " " + place.earlier, re.I):
             return False
-        near = [(len(place.before) - m.end(), c) for c, p in CUES.items() for m in p.finditer(place.before)]
+        if self._against_level(place):
+            return fact.field == "reorder_level"       # "below its reorder level with 2 in stock against 5"
+        cues = CUES
+        if fact.field in PRODUCT_COUNTS and any(p.search(place.text) for c, p in CUES.items() if c != "held"):
+            cues = {c: p for c, p in CUES.items() if c != "held"}
+        near = [(len(place.before) - m.end(), c) for c, p in cues.items() for m in p.finditer(place.before)]
         counted = re.match(r"\s*(?:units?|tyres?)?\s*", place.after).end()         # "38 units sold": sold is adjacent
-        near += [(max(0, m.start() - counted), c) for c, p in CUES.items() for m in p.finditer(place.after)]
+        near += [(max(0, m.start() - counted), c) for c, p in cues.items() for m in p.finditer(place.after)]
         if not near:
             # A bare count ("Sold: 38") takes the last cue of the nearest clause that has one.
-            near = place.nearest(lambda part: [(-m.end(), c) for c, p in CUES.items() for m in p.finditer(part)]) or []
+            near = place.nearest(lambda part: [(-m.end(), c) for c, p in cues.items() for m in p.finditer(part)]) or []
         return bool(near) and min(near)[1] in COUNT_CUE.get(fact.field, ())
 
+    @staticmethod
+    def _against_level(place):
+        return bool(AGAINST.search(place.since) and not re.search(r"\w", place.after) and CUES["reorder"].search(place.text))
+
     def _described(self, fact, place):
+        """The rule a fact fails at this place, or "" when its wording proves it. Rules are named in RULES order."""
         clause, text = place.clause, place.text
         near = place.before + " " + place.after        # nothing beyond the neighbouring figures
         if fact.kind == "count" and not self._counts(fact, place):
-            return False
+            return "count_wording"
         words = re.compile(MEANING[fact.field], re.I)
         # The label is the figure's own clause, or for a bare figure ("Sales: R 100") the nearest one naming a measure.
         label = place.nearest(lambda part: part if STRONG.search(part) or words.search(part) else None) or ""
+        if fact.field == "reorder_level" and self._against_level(place):
+            label = place.text
         if not words.search(label):
-            return False
+            return "measure_wording"
         if fact.field in REQUIRE and not (self.one_debtor and fact.field == "oldest_debt_days") and not re.search(REQUIRE[fact.field], label + " " + clause, re.I):
-            return False
+            return "measure_wording"
         if fact.field in ("owed_over_60_days", "debtors_over_60_days") and re.search(r"\b(?:30|90)\b", clause):
-            return False
+            return "debt_age"
+        if fact.field == "in_stock" and IN_STOCK_AFTER.match(place.after):
+            near, label = place.before, clause          # "5 in stock, at its reorder level": the 5 says what it is
         if fact.field in FORBID and re.search(FORBID[fact.field], near if label == clause else near + " " + label, re.I):
-            return False
+            return "other_measure"
+        if fact.kind == "rand":
+            costs = COST_WORDS.search(near)
+            if costs and fact.field not in COSTS and not (fact.field in ("selling_price", "retail_value") and "priced" in near.lower()) and not OTHER_MONEY.search(
+                    place.before if COST_LABEL.search(place.before) else near):
+                return "other_measure"
+            if (fact.field in ORDER_COSTS and HELD_WORDS.search(near)) or (fact.field in STOCK_VALUES and ORDER_WORDS.search(near)):
+                return "other_measure"
+            if OF_THE.search(place.after) and fact.field == "sales" or OF_THE.search(place.since) and fact.field.startswith("credit_sales"):
+                return "other_measure"             # "R 1,500 of the R 10,900 sales was credit": the part, then the whole
+        if fact.field == "owed_over_60_days" and TOTAL_WORDS.search(place.before):
+            return "debt_age"
         if fact.owner and TOTAL_WORDS.search(label):
-            return False
+            return "total_not_product"
+        if fact.owner and fact.field == "value_at_cost":
+            joined = re.match(r"and\s+([^,;.:]*)", place.later, re.I)       # "R 100 is tied up in the A and the B"
+            joined = joined and self._named(place.after) and not re.search(r"\b(?:has|have|had|is|are|was|ties?|sold)\b", joined.group(1)) \
+                and self._named(joined.group(1)) - {fact.owner}
+            if joined or SEVERAL.search(clause):
+                return "total_not_product"
+        if not fact.owner and fact.field in SHOP_AMOUNTS and not SHOP_WORDS.search(clause) and self._named(text) and not (
+                fact.members and all(self._mentions(o, text) for o in fact.members) and not self._named(place.before)):
+            return "total_not_product"
+        if fact.owner in self.services or fact.field == "service_revenue":
+            said = [m.end() for m in THIS_TYRE.finditer(place.earlier + place.before)]
+            if said and not re.search(r"service|fitment|alignment", (place.earlier + place.before)[said[-1]:], re.I) and not (
+                    fact.owner and self._mentions(fact.owner, (place.earlier + place.before)[said[-1]:])):
+                return "product"
         if fact.owner and fact.field == "days_since_last_sale" and re.search(r"\bthe other\b", text, re.I) and not self._named(text):
             pass                                   # "one has never sold and the other had no sale for 120 days"
         elif fact.owner:
             if fact.owner not in (place.nearest(self._named, context_first=True) or ()):
-                return False
+                return "product"
         elif fact.members and all(self._mentions(o, text) for o in fact.members):
             pass                                   # "R 20,300 is tied up in the BFGoodrich and the Pirelli": all of them
         elif fact.field in TOTALS and self._named(clause) and not TOTAL_WORDS.search(clause):
-            return False
+            return "product"
         elif fact.field in ("units_sold", "total_units") and self._named(place.earlier) and not TOTAL_WORDS.search(clause):
-            return False
+            return "product"
         if fact.needs.startswith("Debtor "):
             said = place.nearest(lambda part: re.findall(r"\bdebtor (\d+)\b", part, re.I))
             number = fact.needs[7:]
             if said:
                 if said[-1] != number:
-                    return False
+                    return "debtor"
             elif not (number == "1" and re.search(r"largest|biggest|highest", text + place.context, re.I)):
-                return False
+                return "debtor"
         elif fact.needs and not re.search(fact.needs, clause, re.I):
-            return False
-        earlier = bool(EARLIER_BEFORE.search(place.since) or EARLIER_AFTER.search(place.after))
+            return "debt_age"
+        earlier = bool(EARLIER_BEFORE.search(place.since) or EARLIER_AFTER.search(
+            re.sub(r"\blast month\b", "", place.after, flags=re.I) if fact.period == "last_month" else place.after))
+        if fact.kind == "count" and place.prior and place.prior.kind == "rand" and SOURCE_BEFORE.search(place.since) and SOURCE_AFTER.match(place.after):
+            earlier = place.prior.previous          # the count is of the same period as the amount it explains
         if fact.field not in CHANGES and fact.previous != earlier:
             if fact.previous or any(f.previous and f.field == fact.field for f in self.facts):
-                return False
+                return "earlier_period"
         if fact.field in CHANGES:
             up, down = UP.search(clause) or UP.search(text), DOWN.search(clause) or DOWN.search(text)
             if (fact.value < 0 and up and not down) or (fact.value > 0 and down and not up):
-                return False
+                return "direction"
         if fact.field == "sold_last_30_days" and re.search(r"\b90[\s-]day", text) and not re.search(r"\b30[\s-]day|month", text):
-            return False
+            return "sales_window"
         if fact.field == "sold_last_90_days" and not re.search(r"\b90[\s-]day|three months", text + " " + place.context):
-            return False
+            return "sales_window"
         if fact.period and not fact.previous:
             said = {k for k, p in PERIOD_WORDS.items() if re.search(p, text, re.I)}
             if said and fact.period not in said:
-                return False
-        return True
+                return "period"
+        return ""

@@ -16,15 +16,17 @@ Safeguards:
   question (keyword routing over the same tools), clearly labelled as not AI.
 """
 import json
+import logging
 import re
 from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from flask import url_for
 
-from . import config, llm, store
+from . import config, diagnostics, findings, llm, store
 from .figures import FigureCheck, product_words
 from .grounding import TYRE_SIZE, Catalogue
+from .insights import _history_days as history_days
 from .privacy import contains_sensitive, scrub, sensitive_terms
 from .tools import (PERIODS, REVIEW, TOOLS, ToolContext, ToolError, expand_review, openai_tool_definitions, plan_periods,
                     route, run_tool)
@@ -163,40 +165,50 @@ def verify(parsed, results, catalogue=None, question="", urgency=None):
     purchasing advice matches the calculated urgency (urgency.py)."""
     figures = FigureCheck(results, _identifiers(results), question)
     purchasing = _purchasing(results, urgency)
-    removed = 0
+    removed, refused = 0, []
 
-    def checked(text, context=""):
+    def passes(sentence, context=""):
+        """(the check that refuses it or None, the sentence with corrected spelling, whether it holds an estimate)."""
+        ok, est = figures.check(sentence, context)
+        if not ok:
+            return "figures", sentence, est
+        if catalogue is not None:
+            ok, sentence = catalogue.check(sentence)
+            if not ok:
+                return "names", sentence, est
+        return (None if purchasing.check(sentence, context, figures.found_words) else "purchasing"), sentence, est
+
+    def checked(text, context="", part="opening"):
         """(kept text, whether it holds an estimate), sentence by sentence."""
         nonlocal removed
         kept, estimate = [], False
         for sentence in re.split(r"(?<=[.!?])\s+", str(text or "").strip()):
             if not sentence:
                 continue
-            ok, est = figures.check(sentence, context)
-            if ok and catalogue is not None:
-                ok, sentence = catalogue.check(sentence)
-            ok = ok and purchasing.check(sentence, context, figures.found_words)
-            if ok:
+            refusal, sentence, est = passes(sentence, context)
+            if refusal is None:
                 sentence = purchasing.label(sentence, context, figures.found_words)
                 kept.append(sentence)
                 estimate = estimate or est
                 context = sentence
             else:
                 removed += 1
+                if part != "heading" and len(refused) < diagnostics.MAX_STATEMENTS:
+                    refused.append(diagnostics.entry(part, refusal, sentence, figures.failure if refusal == "figures" else None))
         # "Day 3:" left alone after its sentence was removed says nothing.
         text = " ".join(kept).strip()
-        return ("" if re.fullmatch(r"(?:days?\s+[\d\s–-]+|\w+):?\.?", text, re.I) else text), estimate
+        return ("" if part != "heading" and re.fullmatch(r"(?:days?\s+[\d\s–-]+|\w+):?\.?", text, re.I) else text), estimate
 
     answer = checked(parsed.answer)[0][:1500]
     opening_removed = removed > 0
     sections, moved = [], {}
     for section in parsed.sections[:MAX_SECTIONS]:
         before = removed
-        heading = checked(section.heading)[0][:80]
+        heading = checked(section.heading, part="heading")[0][:80]
         removed = before               # a dropped heading is not a lost statement
         points = []
         for point in section.points[:MAX_POINTS]:
-            text, estimate = checked(point.text, section.heading)
+            text, estimate = checked(point.text, section.heading, "section")
             if text:
                 kind = "recommendation" if ACTION.match(text) else "estimate" if estimate and point.kind == "fact" else point.kind
                 other = purchasing.heading_for(section.heading, text, figures.found_words)
@@ -206,9 +218,11 @@ def verify(parsed, results, catalogue=None, question="", urgency=None):
     for heading, points in moved.items():
         same = next((x for x in sections if x["heading"].lower() == heading.lower()), None)
         same["points"].extend(points) if same else sections.append({"heading": heading, "points": points})
-    missing = [t for t in (checked(x)[0][:300] for x in parsed.missing_information[:2]) if t]
+    missing = [t for t in (checked(x, part="limits")[0][:300] for x in parsed.missing_information[:2]) if t]
     return {"answer": answer, "sections": sections, "missing_information": missing, "removed": removed,
-            "opening_removed": opening_removed}
+            "opening_removed": opening_removed, "refused": refused, "named": figures._named,
+            # A calculated addition must pass every check a statement of the AI must pass.
+            "passes": lambda text, context: all(passes(x, context)[0] is None for x in re.split(r"(?<=[.!?])\s+", text))}
 
 
 # ── shared helpers ─────────────────────────────────────────────────────────────
@@ -293,21 +307,39 @@ def _worst_case(calls):
 
 
 def _ai_result(ctx, parsed, results, question=""):
+    """(result for the page, private diagnostics of the statements left out)."""
+    if findings.requested(question):          # "three problems" are looked for in the whole business, not only in one tool
+        period = next((r["arguments"]["period"] for r in results if r["arguments"].get("period")), "last_30")
+        have = {r["tool"] for r in results}
+        results = results + [r for r in _run(ctx, [(REVIEW, {"period": period})]) if r["tool"] not in have]
     checked = verify(parsed, results, Catalogue.load(ctx.conn), question, ctx.urgency)
-    if not checked["answer"] and not checked["sections"]:
-        return _calculated(ctx, results, "The AI answer could not be verified against your figures, so only the "
-                                         "calculated figures are shown.")
+    nothing_left = not checked["answer"] and not checked["sections"]
+    calculated_answer, added = False, 0
+    try:
+        checked["answer"], calculated_answer, checked["sections"], added = findings.complete(
+            question, checked["answer"], checked["sections"], results, history_days(ctx.conn, ctx.today), checked["passes"],
+            checked["named"], checked["opening_removed"])
+    except Exception as exc:                 # the verified AI answer stands without the additions
+        logging.getLogger(__name__).warning("AI answer not completed: %s", type(exc).__name__)
+    if nothing_left:
+        return {**_calculated(ctx, results, "The AI answer could not be verified against your figures, so only the "
+                                            "calculated figures are shown."),
+                "answer": checked["answer"], "answer_source": findings.LABEL if calculated_answer else "",
+                "sections": checked["sections"]}, checked["refused"]
     notice = None
     if parsed._cut_short:
         notice = "This answer was cut short at the length limit. Ask about one part of it for more detail."
     elif checked["removed"]:
         n = checked["removed"]
         notice = (f"{n} statement{'s' if n > 1 else ''} left out: could not be matched to your records or the calculated purchasing urgency.")
-    return {"mode": "ai", "answer": checked["answer"], "sections": checked["sections"],
+    if added:
+        notice = " ".join(filter(None, [notice, f"{added} finding{'s' if added > 1 else ''} added from your calculated figures."]))
+    return {"mode": "ai", "answer": checked["answer"], "answer_source": findings.LABEL if calculated_answer else "",
+            "sections": checked["sections"],
             "missing_information": checked["missing_information"],
             "figures": _figures(results), "links": _links(ctx, results, parsed.product_codes),
             "purchasing": _urgency_rows(results, parsed), "cached": False, "notice": notice, "verification": {"removed": checked["removed"],
-                                                              "opening_removed": checked["opening_removed"]}}
+                                                              "opening_removed": checked["opening_removed"]}}, checked["refused"]
 
 
 # ── ask ────────────────────────────────────────────────────────────────────────
@@ -374,7 +406,8 @@ def ask(tenant_id, question, request_key, ai_allowed, unavailable_reason=""):
             if contains_sensitive(json.dumps(items, ensure_ascii=False), terms):
                 raise RuntimeError("personal data detected in AI input")
             parsed = llm.answer(tenant_id, ANSWER_RULES, items, usage)
-            result = _ai_result(ctx, parsed, results, safe_question)
+            result, refused = _ai_result(ctx, parsed, results, safe_question)
+            store.record_removed(tenant_id, reserved, refused)
             result["usage"] = {"calls": usage.calls, "input_tokens": usage.input_tokens,
                                "output_tokens": usage.output_tokens}
             cost = store.finish(tenant_id, reserved, "ok", usage.calls, usage.input_tokens, usage.cached_tokens,
@@ -444,7 +477,8 @@ def explain(tenant_id, period, request_key, ai_allowed, unavailable_reason=""):
             if contains_sensitive(json.dumps(items, ensure_ascii=False), terms):
                 raise RuntimeError("personal data detected in AI input")
             parsed = llm.answer(tenant_id, ANSWER_RULES, items, usage)
-            result = _ai_result(ctx, parsed, results)
+            result, refused = _ai_result(ctx, parsed, results)
+            store.record_removed(tenant_id, reserved, refused)
             cost = store.finish(tenant_id, reserved, "ok", usage.calls, usage.input_tokens, usage.cached_tokens,
                                 usage.output_tokens, result)
             result["usage"] = {"calls": usage.calls, "input_tokens": usage.input_tokens,
